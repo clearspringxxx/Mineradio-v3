@@ -1,16 +1,16 @@
-# Mineradio v3.0.0（个人修改版）
+# Mineradio-v3
 
 [English](./README.md) | [简体中文](./README.zh-CN.md)
 
 ![Mineradio 预览](./docs/assets/readme/cinema-beat-smoke.png)
 
-这是我在原版 Mineradio v2.2.0 源码基础上，按自己使用习惯做的一点小修小补。不是官方版，也不是什么大项目，就是个人的修改记录。
+基于原版 Mineradio ，进行了部分修复，因平时主要使用网易云，所以对网易云进行了部分优化
 
-- 原仓库：[XxHuberrr/Mineradio](https://github.com/XxHuberrr/Mineradio)（GitHub 已重定向到 [XxHuberrr/Mineradio-paused](https://github.com/XxHuberrr/Mineradio-paused)）
+- 原仓库：[XxHuberrr/Mineradio](https://github.com/XxHuberrr/Mineradio)
 - 原作者：[XxHuberrr](https://github.com/XxHuberrr)
 - 基准版本：`v2.2.0`（commit `649c787d22fd283b5431899eca3ee6a509319247`）
 
-## 我改了什么
+## 主要改动
 
 主要是相对原版 v2.2.0 的一些修复和优化：
 
@@ -26,11 +26,10 @@
 
 ## 说明
 
-- 只是个人修改版，这里只放源码，没有安装包、没有 Release，也没有做自动更新。
-- 原版安装包和下载说明还是去原作者仓库看；软件里的更新提示也仍然指向原仓库。
+- 原版安装包和下载说明可以去原作者仓库看
 - 原项目许可证是 `GPL-3.0-only`，第三方库和社区贡献的署名在 [LICENSE](./LICENSE) 和 [NOTICE.md](./NOTICE.md) 里，保留一下。
 
-## 怎么跑
+## 运行
 
 需要 Windows 10/11 x64、Node.js 和 npm。
 
