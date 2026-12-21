@@ -2,6 +2,15 @@ function bindFxPanel() {
   liftFxFloatingPopups();
   relabelFxPanelControls();
   organizeFxPanel();
+  var fxFabBtn = document.getElementById('fx-fab');
+  if (fxFabBtn && !fxFabBtn._fxPanelToggleBound) {
+    fxFabBtn._fxPanelToggleBound = true;
+    fxFabBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleFxPanel();
+    });
+  }
   bindHotkeySettings();
   bindCloseBehaviorControls();
   bindStartupResumeModeControls();
@@ -475,6 +484,29 @@ function toggleFx(key) {
     showToast(fx.aiDepth ? '已开启后台 AI 立体增强' : '已关闭 AI 立体增强, 使用轻量弧面');
   }
 }
+function syncFxPanelToggleUi(open, pinned) {
+  var fab = document.getElementById('fx-fab');
+  if (!fab) return;
+  fab.classList.toggle('active', !!open);
+  fab.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+  var label = pinned ? '收起视觉控制台' : '视觉控制台（点击固定显示）';
+  fab.title = label;
+  fab.setAttribute('aria-label', label);
+}
+function closeFxPanelByToggle() {
+  var el = document.getElementById('fx-panel');
+  if (!el) return;
+  var currentlyOpen = el.classList.contains('show') || el.classList.contains('peek');
+  if (peekTimers && peekTimers.fx) { clearTimeout(peekTimers.fx); peekTimers.fx = null; }
+  fxPanelPinned = false;
+  // Keep the console hidden while the pointer is still resting on the round
+  // button; hover-peek re-arms as soon as the pointer leaves the trigger zone.
+  fxPanelHoverSuppressed = true;
+  el.classList.remove('show', 'peek');
+  el.classList.toggle('closing', currentlyOpen);
+  setTimeout(function () { el.classList.remove('closing'); }, 280);
+  syncFxPanelToggleUi(false, false);
+}
 function toggleFxPanel(force) {
   var el = document.getElementById('fx-panel');
   if (!el) return;
@@ -483,18 +515,18 @@ function toggleFxPanel(force) {
     return;
   }
   var currentlyOpen = el.classList.contains('show') || el.classList.contains('peek');
-  if (peekTimers && peekTimers.fx) { clearTimeout(peekTimers.fx); peekTimers.fx = null; }
-  fxPanelPinned = false;
-  if (force === false) {
-    el.classList.remove('show', 'peek');
-    el.classList.toggle('closing', currentlyOpen);
-    setTimeout(function () { el.classList.remove('closing'); }, 280);
-    var fab = document.getElementById('fx-fab');
-    if (fab) fab.classList.remove('active');
+  if (force === false || (currentlyOpen && fxPanelPinned)) {
+    closeFxPanelByToggle();
     return;
   }
-  el.classList.remove('show', 'closing');
-  setPeek(el, true, 'fx');
+  if (peekTimers && peekTimers.fx) { clearTimeout(peekTimers.fx); peekTimers.fx = null; }
+  fxPanelPinned = true;
+  fxPanelHoverSuppressed = false;
+  document.body.classList.remove('fullscreen-diy-peek');
+  el.classList.remove('closing');
+  el.classList.add('peek');
+  syncFxPanelToggleUi(true, true);
+  if (typeof repositionFxFloatingPanels === 'function') repositionFxFloatingPanels();
 }
 function resetFx() {
   var savedCam = fx.cam;

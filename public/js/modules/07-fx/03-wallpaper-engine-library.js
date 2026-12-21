@@ -24,6 +24,7 @@ var wallpaperEngineNativeSessionId = '';
 var wallpaperEngineHostBoundsRestartTimer = 0;
 var wallpaperEngineHostBoundsUnsubscribe = null;
 var wallpaperEngineHostBoundsPreparing = false;
+var wallpaperEngineRuntimeFallbackPreview = false;
 var wallpaperEngineDesktopPreviewActive = false;
 var wallpaperEngineDesktopPreviewUsesAsset = false;
 var wallpaperEngineHostRecoveryInFlight = false;
@@ -32,6 +33,10 @@ var wallpaperEngineHostRecoveryRetryTimer = 0;
 var wallpaperEngineFreezeReleaseTimer = 0;
 var wallpaperEngineFreezeGeneration = 0;
 var wallpaperEngineFreezeVisible = false;
+var wallpaperEngineSwitchHold = false;
+var wallpaperEngineSwitchHoldToken = 0;
+var wallpaperEngineSwitchHoldFadeTimer = 0;
+var wallpaperEngineGlassWarmupComplete = false;
 var wallpaperEngineCaptureViewportScaleX = 1;
 var wallpaperEngineCaptureViewportScaleY = 1;
 var wallpaperEnginePointerActivityTimer = 0;
@@ -44,6 +49,7 @@ var wallpaperEngineRuntimeError = '';
 var wallpaperEngineProjectDetailsId = '';
 var wallpaperEngineVisualSettingsTimer = 0;
 var WALLPAPER_ENGINE_SWITCH_FADE_MS = 440;
+var WALLPAPER_ENGINE_SWITCH_HOLD_FADE_MS = 420;
 var WALLPAPER_ENGINE_RENDER_BATCH = 240;
 var WALLPAPER_ENGINE_PREPARED_STREAM_TTL_MS = 12000;
 var WALLPAPER_ENGINE_FIRST_FRAME_TIMEOUT_MS = 8000;
@@ -321,6 +327,9 @@ function updateWallpaperEngineEntryUi(message) {
       value.textContent = (wallpaperEngineSelection.title || '已选择')
         + (wallpaperEngineDesktopPreviewUsesAsset ? ' · 桌面被动模式 · 项目预览' : ' · 桌面被动模式 · 原背景');
     }
+    else if (active && wallpaperEngineSelection.kind === 'engine' && wallpaperEngineRuntimeFallbackPreview) {
+      value.textContent = (wallpaperEngineSelection.title || '已选择') + ' · 临时项目预览（再次点击可重试）';
+    }
     else if (active && wallpaperEngineSelection.kind === 'engine') value.textContent = (wallpaperEngineSelection.title || '已选择') + ' · WE 引擎实时运行';
     else if (active) value.textContent = (wallpaperEngineSelection.title || '已选择') + ' · 原背景保留';
     else value.textContent = '未启用 · 原背景保留';
@@ -461,6 +470,92 @@ function clearWallpaperEngineFreezeFrame(immediate) {
     wallpaperEngineFreezeReleaseTimer = 0;
     releaseCanvas();
   }, WALLPAPER_ENGINE_FREEZE_FADE_MS + 30);
+}
+
+function cancelWallpaperEngineSwitchHoldFade() {
+  if (wallpaperEngineSwitchHoldFadeTimer) clearTimeout(wallpaperEngineSwitchHoldFadeTimer);
+  wallpaperEngineSwitchHoldFadeTimer = 0;
+}
+
+function captureWallpaperEngineDwmSwitchFrame() {
+  if (!document.body.classList.contains('wallpaper-engine-dwm-active')) return false;
+  if (!document.body.classList.contains('wallpaper-engine-glass-sampler-ready')) return false;
+  if (wallpaperEngineCaptureMode !== 'dwm-thumbnail') return false;
+  var video = document.getElementById('wallpaper-engine-glass-sampler-video');
+  var canvas = document.getElementById('wallpaper-engine-freeze');
+  if (!video || !canvas || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+  // The glass sampler stream is a WGC capture of the native DWM helper, so one
+  // live frame is an exact copy of the outgoing scene at viewport resolution.
+  try {
+    if (wallpaperEngineFreezeReleaseTimer) clearTimeout(wallpaperEngineFreezeReleaseTimer);
+    wallpaperEngineFreezeReleaseTimer = 0;
+    ++wallpaperEngineFreezeGeneration;
+    canvas.width = Math.max(1, Math.round(video.videoWidth));
+    canvas.height = Math.max(1, Math.round(video.videoHeight));
+    var context = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+    if (!context) return false;
+    context.globalCompositeOperation = 'copy';
+    context.drawImage(video, 0, 0, video.videoWidth, video.videoHeight, 0, 0, canvas.width, canvas.height);
+  } catch (error) {
+    return false;
+  }
+  wallpaperEngineFreezeVisible = true;
+  return true;
+}
+
+function endWallpaperEngineSwitchHold(immediate) {
+  cancelWallpaperEngineSwitchHoldFade();
+  var wasHolding = wallpaperEngineSwitchHold;
+  wallpaperEngineSwitchHold = false;
+  wallpaperEngineSwitchHoldToken = 0;
+  document.body.classList.remove('wallpaper-engine-switch-hold');
+  if (wasHolding) {
+    var layer = document.getElementById('wallpaper-engine-layer');
+    if (layer) layer.classList.remove('freeze-ready');
+    if (immediate !== false) clearWallpaperEngineFreezeFrame(true);
+  }
+  return wasHolding;
+}
+
+function finishWallpaperEngineSwitchHold(token) {
+  if (!wallpaperEngineSwitchHold || token !== wallpaperEngineLayerToken) return;
+  cancelWallpaperEngineSwitchHoldFade();
+  wallpaperEngineSwitchHold = false;
+  wallpaperEngineSwitchHoldToken = 0;
+  document.body.classList.remove('wallpaper-engine-switch-hold');
+  document.body.classList.add('wallpaper-engine-active', 'wallpaper-engine-dwm-active');
+  var layer = document.getElementById('wallpaper-engine-layer');
+  if (layer) layer.classList.remove('ready', 'image-ready', 'video-ready', 'engine-ready', 'freeze-ready');
+  clearWallpaperEngineFreezeFrame(true);
+  if (!wallpaperEngineSelection.active || wallpaperEngineSelection.kind !== 'engine') return;
+  if (typeof animateWallpaperEngineControlGlassSurface === 'function') {
+    animateWallpaperEngineControlGlassSurface(560);
+  }
+  scheduleWallpaperEngineGlassSamplerCapture(String(wallpaperEngineNativeSessionId || ''), token, 0);
+}
+
+function revealWallpaperEngineDwmScene(token) {
+  if (token !== wallpaperEngineLayerToken || !wallpaperEngineSelection.active) return;
+  var layer = document.getElementById('wallpaper-engine-layer');
+  if (!layer) return;
+  cancelWallpaperEngineFirstFrameWait();
+  wallpaperEngineRuntimeFallbackPreview = false;
+  wallpaperEngineRuntimeError = '';
+  document.body.classList.add('wallpaper-engine-active');
+  // Fade the held outgoing frame away to reveal the freshly started native
+  // scene behind the host, then hand the layer and glass sampler back to the
+  // regular DWM path. Keeping wallpaper-engine-active during the fade avoids
+  // flashing the original app background underneath.
+  layer.classList.remove('ready', 'image-ready', 'video-ready', 'engine-ready');
+  applyWallpaperEngineVisualSettings(true);
+  suspendOriginalBackgroundForWallpaperEngine();
+  updateWallpaperEngineEntryUi();
+  renderWallpaperEngineLibrary();
+  cancelWallpaperEngineSwitchHoldFade();
+  wallpaperEngineSwitchHoldFadeTimer = setTimeout(function () {
+    wallpaperEngineSwitchHoldFadeTimer = 0;
+    finishWallpaperEngineSwitchHold(token);
+  }, WALLPAPER_ENGINE_SWITCH_HOLD_FADE_MS);
 }
 
 function stopWallpaperEngineMediaStream(stream) {
@@ -808,7 +903,7 @@ window.__mineradioPrepareWallpaperEngineGlassCapture = async function (sessionId
 window.__mineradioPrepareWallpaperEngineHostBoundsChange = function (sessionId, reason) {
   sessionId = String(sessionId || '');
   reason = String(reason || '').slice(0, 80);
-  if (!wallpaperEngineSelection.active || wallpaperEngineSelection.kind !== 'engine') {
+  if (!wallpaperEngineSelection.active || wallpaperEngineSelection.kind !== 'engine' || wallpaperEngineRuntimeFallbackPreview) {
     return { ok: true, frozen: false, skipped: true };
   }
   // A Promise.race timeout in main cannot cancel executeJavaScript. Requiring an
@@ -869,7 +964,7 @@ window.__mineradioPrepareWallpaperEngineHostBoundsChange = function (sessionId, 
 window.__mineradioPrepareWallpaperEngineDesktopPreview = function (sessionId, reason) {
   sessionId = String(sessionId || '');
   reason = String(reason || 'full-desktop-passive').slice(0, 80);
-  if (!wallpaperEngineSelection.active || wallpaperEngineSelection.kind !== 'engine') {
+  if (!wallpaperEngineSelection.active || wallpaperEngineSelection.kind !== 'engine' || wallpaperEngineRuntimeFallbackPreview) {
     return Promise.resolve({ ok: true, preview: false, selectedEngine: false, skipped: true });
   }
   if (sessionId && sessionId !== String(wallpaperEngineNativeSessionId || '')) {
@@ -1112,13 +1207,19 @@ function waitForWallpaperEngineGlassSamplerFrame(video, stream, timeoutMs) {
   });
 }
 
+var wallpaperEngineGlassSampleCanvas = null;
+var wallpaperEngineGlassSampleContext = null;
 function sampleWallpaperEngineGlassSamplerPixels(video) {
   if (!video || video.readyState < 2 || video.videoWidth < 2 || video.videoHeight < 2) return null;
   try {
-    var canvas = document.createElement('canvas');
-    canvas.width = 24;
-    canvas.height = 14;
-    var context = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!wallpaperEngineGlassSampleCanvas) {
+      wallpaperEngineGlassSampleCanvas = document.createElement('canvas');
+      wallpaperEngineGlassSampleCanvas.width = 24;
+      wallpaperEngineGlassSampleCanvas.height = 14;
+      wallpaperEngineGlassSampleContext = wallpaperEngineGlassSampleCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    }
+    var canvas = wallpaperEngineGlassSampleCanvas;
+    var context = wallpaperEngineGlassSampleContext;
     if (!context) return null;
     context.drawImage(video, 0, 0, canvas.width, canvas.height);
     var rgba = context.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -1180,10 +1281,15 @@ function scheduleWallpaperEngineGlassSamplerCapture(sessionId, layerToken, attem
   wallpaperEngineGlassCaptureRetryAttempt = attempt;
   if (attempt > 4 || layerToken !== wallpaperEngineLayerToken
     || String(wallpaperEngineNativeSessionId || '') !== String(sessionId || '')) return false;
+  // The first native scene after opening Mineradio gets time to finish its own
+  // cold shader/first-frame warm-up before the WGC glass sampler attaches.
+  // Later scene switches reuse the already warm engine, so the sampler can
+  // attach almost immediately and the DWM hand-off is not delayed.
+  var initialGlassSamplerDelay = wallpaperEngineGlassWarmupComplete === true ? 240 : 1200;
   wallpaperEngineGlassCaptureRetryTimer = setTimeout(function () {
     wallpaperEngineGlassCaptureRetryTimer = 0;
     ensureWallpaperEngineGlassSamplerCapture(sessionId, layerToken, attempt);
-  }, attempt === 0 ? 90 : Math.min(2400, 260 * Math.pow(1.8, attempt)));
+  }, attempt === 0 ? initialGlassSamplerDelay : Math.min(2400, 260 * Math.pow(1.8, attempt)));
   return true;
 }
 
@@ -1214,7 +1320,10 @@ async function ensureWallpaperEngineGlassSamplerCapture(sessionId, layerToken, a
     if (!wallpaperEngineGlassSamplerIsCurrent(sessionId, layerToken, captureToken)) return false;
     var prepared = await api.prepareWallpaperEngineGlassCapture({
       sessionId: sessionId,
-      fps: Math.min(60, wallpaperEngineRuntimeCaptureFps())
+      // This stream only feeds the frosted bottom-bar glass backdrop, so half
+      // the display refresh is visually indistinguishable while halving the
+      // WGC capture, video decode and compositor cost.
+      fps: Math.min(30, wallpaperEngineRuntimeCaptureFps())
     });
     if (!wallpaperEngineGlassSamplerIsCurrent(sessionId, layerToken, captureToken)) {
       stopWallpaperEnginePreparedGlassCaptureStreams(sessionId);
@@ -1261,6 +1370,7 @@ async function ensureWallpaperEngineGlassSamplerCapture(sessionId, layerToken, a
       throw new Error('WALLPAPER_GLASS_CAPTURE_LIVE_PIXELS_TIMEOUT');
     }
     wallpaperEngineGlassCaptureRetryAttempt = 0;
+    wallpaperEngineGlassWarmupComplete = true;
     document.body.classList.add('wallpaper-engine-glass-sampler-ready');
     try {
       window.__mineradioWallpaperEngineGlassSamplerState = {
@@ -1348,7 +1458,9 @@ async function startWallpaperEngineNativeBackground(item, token) {
       return;
     }
     wallpaperEngineLayerReady('dwm', token);
-    clearWallpaperEngineFreezeFrame(false);
+    // During a scene switch the held outgoing frame is released by the
+    // switch-hold crossfade, not by the immediate freeze cleanup below.
+    if (!wallpaperEngineSwitchHold) clearWallpaperEngineFreezeFrame(false);
     return;
   }
   stopWallpaperEngineGlassCaptureStream(false);
@@ -1470,7 +1582,7 @@ function handleWallpaperEngineVideoPlayFailure(error, video, item, kind, token, 
   }, 160);
 }
 
-function clearWallpaperEngineLayerMedia(delay) {
+function clearWallpaperEngineLayerMedia(delay, keepFreezeFrame) {
   cancelWallpaperEngineVideoRetry();
   cancelWallpaperEngineFirstFrameWait();
   var token = wallpaperEngineLayerToken;
@@ -1479,8 +1591,14 @@ function clearWallpaperEngineLayerMedia(delay) {
   var video = document.getElementById('wallpaper-engine-video');
   function release() {
     if (token !== wallpaperEngineLayerToken) return;
-    if (layer) layer.classList.remove('ready', 'image-ready', 'video-ready', 'engine-ready', 'freeze-ready');
-    clearWallpaperEngineFreezeFrame(true);
+    if (keepFreezeFrame) {
+      // Keep the held outgoing scene frame opaque on top of the host while the
+      // next native scene starts; only the reusable media elements are reset.
+      if (layer) layer.classList.remove('image-ready', 'video-ready', 'engine-ready');
+    } else {
+      if (layer) layer.classList.remove('ready', 'image-ready', 'video-ready', 'engine-ready', 'freeze-ready');
+      clearWallpaperEngineFreezeFrame(true);
+    }
     if (image) {
       image.onload = null;
       image.onerror = null;
@@ -1504,6 +1622,7 @@ function clearWallpaperEngineLayerMedia(delay) {
 }
 
 function restoreOriginalBackgroundAfterWallpaperEngine() {
+  endWallpaperEngineSwitchHold(true);
   document.body.classList.remove('wallpaper-engine-active', 'wallpaper-engine-dwm-active');
   stopWallpaperEngineGlassCaptureStream(false);
   if (typeof syncWallpaperEngineControlGlassSurface === 'function') {
@@ -1526,8 +1645,16 @@ function wallpaperEngineLayerReady(kind, token) {
   cancelWallpaperEngineHostRecovery(true);
   var layer = document.getElementById('wallpaper-engine-layer');
   if (!layer) return;
+  if (kind === 'dwm' && wallpaperEngineSwitchHold && wallpaperEngineSwitchHoldToken === token) {
+    revealWallpaperEngineDwmScene(token);
+    return;
+  }
+  endWallpaperEngineSwitchHold(true);
   layer.classList.remove('ready', 'image-ready', 'video-ready', 'engine-ready', 'freeze-ready');
   document.body.classList.toggle('wallpaper-engine-dwm-active', kind === 'dwm');
+  if (kind === 'dwm' || (kind === 'video' && wallpaperEngineSelection.kind === 'engine')) {
+    wallpaperEngineRuntimeFallbackPreview = false;
+  }
   if (kind !== 'dwm') {
     stopWallpaperEngineGlassCaptureStream(false);
     layer.classList.add(kind === 'video' ? 'video-ready' : 'image-ready', 'ready');
@@ -1582,8 +1709,12 @@ function wallpaperEngineLayerFailed(item, attemptedKind, token) {
     cancelWallpaperEngineHostRecovery(true);
   }
   if ((attemptedKind === 'media' || attemptedKind === 'engine') && item && item.hasPreview) {
-    wallpaperEngineSelection.kind = 'preview';
-    wallpaperEngineSelection.mediaType = 'image';
+    if (attemptedKind === 'engine') {
+      wallpaperEngineRuntimeFallbackPreview = true;
+    } else {
+      wallpaperEngineSelection.kind = 'preview';
+      wallpaperEngineSelection.mediaType = 'image';
+    }
     showToast(attemptedKind === 'engine' ? ((wallpaperEngineRuntimeError || 'Wallpaper Engine 实时运行失败') + '，已切换到项目预览；再次点击可重试') : '动态媒体解码失败，已切换到安全预览');
     applyWallpaperEngineBackground(item, true);
     return;
@@ -1604,7 +1735,7 @@ function applyWallpaperEngineBackground(item, quiet) {
     updateWallpaperEngineEntryUi(item ? '' : '项目离线 · 已显示原背景');
     return false;
   }
-  var kind = wallpaperEngineSelection.kind === 'engine' && item.enginePlayable
+  var kind = wallpaperEngineSelection.kind === 'engine' && item.enginePlayable && !wallpaperEngineRuntimeFallbackPreview
     ? 'engine'
     : (wallpaperEngineSelection.kind === 'media' && item.playable ? 'media' : 'preview');
   if (kind === 'preview' && !item.hasPreview) {
@@ -1614,18 +1745,41 @@ function applyWallpaperEngineBackground(item, quiet) {
   var layer = document.getElementById('wallpaper-engine-layer');
   var image = document.getElementById('wallpaper-engine-image');
   var video = document.getElementById('wallpaper-engine-video');
-  var preserveOutgoingFrame = !!(layer && (layer.classList.contains('ready') || wallpaperEngineSwitchTimer));
+  var holdingOutgoingDwmFrame = wallpaperEngineSwitchHold === true;
+  var preserveOutgoingFrame = !!(layer && (layer.classList.contains('ready') || wallpaperEngineSwitchTimer)
+    && !holdingOutgoingDwmFrame);
   cancelWallpaperEngineSwitchTimer();
   var token = ++wallpaperEngineLayerToken;
   if (kind !== 'engine') stopWallpaperEngineNativeSession();
-  restoreOriginalBackgroundAfterWallpaperEngine();
+  // Scene-to-scene switching keeps the outgoing native frame frozen on top of
+  // the host instead of flashing the original app background and overlapping
+  // it with the still-alive or newly starting Wallpaper Engine windows.
+  var holdDwmFrame = false;
+  if (kind === 'engine') {
+    holdDwmFrame = holdingOutgoingDwmFrame || captureWallpaperEngineDwmSwitchFrame();
+  }
+  if (holdDwmFrame) {
+    cancelWallpaperEngineSwitchHoldFade();
+    wallpaperEngineSwitchHold = true;
+    wallpaperEngineSwitchHoldToken = token;
+    document.body.classList.add('wallpaper-engine-active', 'wallpaper-engine-switch-hold');
+    document.body.classList.remove('wallpaper-engine-dwm-active');
+    if (layer) {
+      layer.classList.remove('image-ready', 'video-ready', 'engine-ready');
+      layer.classList.add('ready', 'freeze-ready');
+    }
+    if (!holdingOutgoingDwmFrame) stopWallpaperEngineGlassCaptureStream(false);
+  } else {
+    endWallpaperEngineSwitchHold(true);
+    restoreOriginalBackgroundAfterWallpaperEngine();
+  }
   if (!layer || !image || !video) return false;
   updateWallpaperEngineEntryUi('正在加载 ' + (item.title || '壁纸') + '…');
 
   function beginWallpaperEngineMediaLoad() {
     if (token !== wallpaperEngineLayerToken || !wallpaperEngineSelection.active || wallpaperEngineSelection.id !== item.id) return;
     if (kind === 'engine' && wallpaperEngineNativeHostUnavailable()) return;
-    clearWallpaperEngineLayerMedia(0);
+    clearWallpaperEngineLayerMedia(0, holdDwmFrame);
     if (kind === 'engine') {
       startWallpaperEngineNativeBackground(item, token).catch(function (error) {
         if (token !== wallpaperEngineLayerToken) return;
@@ -1660,7 +1814,7 @@ function applyWallpaperEngineBackground(item, quiet) {
       beginWallpaperEngineMediaLoad();
     }, WALLPAPER_ENGINE_SWITCH_FADE_MS + 20);
   } else {
-    clearWallpaperEngineLayerMedia(0);
+    clearWallpaperEngineLayerMedia(0, holdDwmFrame);
     beginWallpaperEngineMediaLoad();
   }
   if (!quiet) showToast(kind === 'engine' ? '正在用 Wallpaper Engine 原生引擎载入 Scene…' : (kind === 'media' ? 'Wallpaper Engine 壁纸已启用' : '已启用安全预览，原背景仍保留'));
@@ -1691,6 +1845,7 @@ function activateWallpaperEngineItem(id) {
   });
   wallpaperEngineDesktopPreviewActive = false;
   wallpaperEngineDesktopPreviewUsesAsset = false;
+  wallpaperEngineRuntimeFallbackPreview = false;
   cancelWallpaperEngineHostRecovery(true);
   saveWallpaperEngineSelection();
   wallpaperEngineRuntimeError = '';
@@ -1702,6 +1857,7 @@ function deactivateWallpaperEngineBackground(quiet) {
   cancelWallpaperEngineHostRecovery(true);
   wallpaperEngineDesktopPreviewActive = false;
   wallpaperEngineDesktopPreviewUsesAsset = false;
+  wallpaperEngineRuntimeFallbackPreview = false;
   wallpaperEngineSelection.active = false;
   if (wallpaperEngineHostBoundsRestartTimer) {
     clearTimeout(wallpaperEngineHostBoundsRestartTimer);
@@ -2400,6 +2556,7 @@ function bindWallpaperEngineLibraryEvents() {
       cancelWallpaperEnginePointerActivity();
       ++wallpaperEngineLayerToken;
       stopWallpaperEngineCaptureStream();
+      endWallpaperEngineSwitchHold(true);
       clearWallpaperEngineFreezeFrame(true);
     });
   }

@@ -20,12 +20,18 @@ async function apiJson(url, opts) {
 function escHtml(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
 function normalizePlaybackQuality(value) {
   value = String(value || '').toLowerCase();
+  if (value === 'sky' || value === 'immersive' || value === 'surround' || value === 'c51') return 'sky';
   if (value === 'jymaster' || value === 'master' || value === 'svip') return 'jymaster';
   if (value === 'hires' || value === 'hi-res' || value === 'highres' || value === 'highest') return 'hires';
   if (value === 'lossless' || value === 'flac' || value === 'sq') return 'lossless';
   if (value === 'exhigh' || value === 'high' || value === '320k' || value === 'hq') return 'exhigh';
   if (value === 'standard' || value === 'normal' || value === 'std') return 'standard';
   return 'hires';
+}
+function isNeteaseSvipQuality(value, provider) {
+  if (normalizePlaybackProvider(provider || 'netease') !== 'netease') return false;
+  var quality = normalizePlaybackQuality(value);
+  return quality === 'sky' || quality === 'jymaster';
 }
 function normalizePlaybackProvider(provider) {
   if (provider === 'qq') return 'qq';
@@ -37,6 +43,7 @@ function normalizePlaybackProvider(provider) {
 function normalizePlaybackQualityForProvider(value, provider) {
   provider = normalizePlaybackProvider(provider);
   var q = normalizePlaybackQuality(value);
+  if (provider !== 'netease' && q === 'sky') return (provider === 'qq' || provider === 'kugou') ? 'hires' : 'standard';
   if (provider === 'qq' && q === 'jymaster') return 'hires';
   return q;
 }
@@ -83,6 +90,7 @@ function playbackQualityLabel(value, provider) {
     if (value === 'standard') return '酷狗 128k';
     return '酷狗无损';
   }
+  if (value === 'sky') return '沉浸环绕声';
   if (value === 'jymaster') return '超清母带';
   if (value === 'hires') return '高清臻音';
   if (value === 'lossless') return '无损';
@@ -109,6 +117,7 @@ function playbackQualityShortLabel(value, provider) {
     if (value === 'standard') return 'KG 128';
     return 'KG SQ';
   }
+  if (value === 'sky') return '环绕';
   if (value === 'jymaster') return '母带';
   if (value === 'hires') return '臻音';
   if (value === 'lossless') return 'SQ';
@@ -118,6 +127,7 @@ function playbackQualityShortLabel(value, provider) {
 }
 function playbackQualityRank(value, provider) {
   value = normalizePlaybackQualityForProvider(value, provider);
+  if (value === 'sky') return 6;
   if (value === 'jymaster') return 5;
   if (value === 'hires') return 4;
   if (value === 'lossless') return 3;
@@ -236,11 +246,11 @@ function updatePlaybackQualityUi() {
   var btn = document.getElementById('quality-btn');
   var list = document.getElementById('quality-option-list');
   var canUseSvip = provider === 'netease' && hasProviderSvip('netease', loginStatus);
-  var displayQuality = provider === 'netease' && effectiveQuality === 'jymaster' && !canUseSvip ? 'hires' : effectiveQuality;
+  var displayQuality = provider === 'netease' && isNeteaseSvipQuality(effectiveQuality, 'netease') && !canUseSvip ? 'hires' : effectiveQuality;
   if (label) label.textContent = playbackQualityShortLabel(displayQuality, provider);
   var qualityProviderTitle = provider === 'spotify' ? 'Spotify 匹配源: ' : (provider === 'qishui' ? '汽水音质: ' : (provider === 'qq' ? 'QQ 音质: ' : (provider === 'kugou' ? '酷狗音质: ' : '网易云音质: ')));
   if (btn) btn.title = qualityProviderTitle + playbackQualityLabel(displayQuality, provider) +
-    (provider === 'netease' && currentQuality === 'jymaster' && !canUseSvip ? ' · 超清母带需网易云 SVIP' : '');
+    (provider === 'netease' && isNeteaseSvipQuality(currentQuality, 'netease') && !canUseSvip ? ' · ' + playbackQualityLabel(currentQuality, provider) + '需网易云 SVIP' : '');
   if (btn && runtimeCapQuality) btn.title += ' | 当前歌曲最高: ' + playbackQualityLabel(runtimeCapQuality, provider);
   if (list) {
     list.innerHTML = playbackQualityOptions(provider).map(function (item) {
@@ -276,8 +286,9 @@ function setPlaybackQuality(value) {
     updatePlaybackQualityUi();
     return;
   }
-  if (provider === 'netease' && next === 'jymaster' && !hasProviderSvip('netease', loginStatus)) {
-    showToast(hasPlatformLogin('netease') ? '超清母带需要网易云 SVIP' : '登录网易云 SVIP 后可用超清母带');
+  if (provider === 'netease' && isNeteaseSvipQuality(next, 'netease') && !hasProviderSvip('netease', loginStatus)) {
+    var nextQualityLabel = playbackQualityLabel(next, 'netease');
+    showToast(hasPlatformLogin('netease') ? nextQualityLabel + '需要网易云 SVIP' : '登录网易云 SVIP 后可用' + nextQualityLabel);
     if (!hasPlatformLogin('netease')) openProviderLogin('netease');
     return;
   }
@@ -318,6 +329,7 @@ function toggleQualityPanel(e) {
   if (e) e.stopPropagation();
   var wrap = document.getElementById('quality-control');
   if (wrap) {
+    if (typeof soundFxClosePanel === 'function') soundFxClosePanel();
     wrap.classList.toggle('open');
   }
 }

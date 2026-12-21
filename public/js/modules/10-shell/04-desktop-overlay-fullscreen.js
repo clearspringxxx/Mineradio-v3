@@ -73,6 +73,7 @@ var DESKTOP_ICON_SHIELD_TARGETS = [
   { selector: '#color-lab-pop', kind: 'color-lab' },
   { selector: '.quality-popover', kind: 'quality-popover' },
   { selector: '.volume-popover', kind: 'volume-popover' },
+  { selector: '.sound-fx-popover', kind: 'sound-fx-popover' },
   { selector: '#lyric-timing-popover', kind: 'lyric-timing-popover' },
   { selector: '#control-source-switcher', kind: 'source-switcher' },
   { selector: '#cuefield-feedback', kind: 'cuefield-feedback' },

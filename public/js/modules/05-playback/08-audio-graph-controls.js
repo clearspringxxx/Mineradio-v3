@@ -3,6 +3,7 @@ function audioGraphHealthy() {
   return !!(audio && audioReady && audioCtx && audioCtx.state !== 'closed' && source && audioSourceMedia === audio && analyser && beatAnalyser && (gainNode || analysisSinkNode));
 }
 function disconnectAudioGraphNodes(keepSource) {
+  if (typeof soundFxDetachGraph === 'function') soundFxDetachGraph();
   [source, analyser, beatAnalyser, gainNode, analysisSinkNode].forEach(function (node) {
     if (!node) return;
     try { node.disconnect(); } catch (e) { }
@@ -43,6 +44,7 @@ function replaceAudioElementForGraphRecovery(reason, opts) {
   var queueItemKey = oldAudio.__mineradioQueueItemKey;
   try { oldAudio.pause(); } catch (e) { }
   disconnectAudioGraphNodes(false);
+  if (typeof soundFxDisposeActiveChain === 'function') soundFxDisposeActiveChain();
   try {
     if (audioCtx && audioCtx.state !== 'closed' && audioCtx.close) audioCtx.close().catch(function () { });
   } catch (e) { }
@@ -102,6 +104,7 @@ function resetPlaybackAudioGraphForSourceSwitch(reason) {
     audio.__mineradioMediaSourceBound = true;
     preparedGraph.adopted = true;
     audioReady = true;
+    if (typeof soundFxAttachGraph === 'function') soundFxAttachGraph(audioCtx, analyser, gainNode);
   }
 }
 function initAudio() {
@@ -184,7 +187,8 @@ function initAudio() {
   source.connect(analyser);
   source.connect(beatAnalyser);
   if (gainNode) {
-    analyser.connect(gainNode);
+    var fxChain = typeof soundFxAttachGraph === 'function' ? soundFxAttachGraph(audioCtx, analyser, gainNode) : null;
+    if (!fxChain) analyser.connect(gainNode);
     gainNode.connect(audioCtx.destination);
   } else if (analysisSinkNode) {
     analyser.connect(analysisSinkNode);
@@ -642,7 +646,10 @@ function toggleVolumePanel(e) {
   if (e) e.stopPropagation();
   var wrap = document.getElementById('volume-control');
   if (volumeCloseTimer) { clearTimeout(volumeCloseTimer); volumeCloseTimer = null; }
-  if (wrap) wrap.classList.toggle('open');
+  if (wrap) {
+    if (typeof soundFxClosePanel === 'function') soundFxClosePanel();
+    wrap.classList.toggle('open');
+  }
 }
 
 function releaseVolumePanelFocus(wrap) {

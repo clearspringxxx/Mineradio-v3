@@ -1215,6 +1215,9 @@ function suspendWallpaperEngineForHiddenHost(win, reason = 'hidden') {
     // The DWM helper is an independent native surface and can remain resident
     // while Chromium is minimized. Stopping it here discards Scene state and
     // forces a visible reload on restore.
+    if (typeof wallpaperEngineRuntime.setDwmSurfaceCaptureShell === 'function') {
+      wallpaperEngineRuntime.setDwmSurfaceCaptureShell(runtimeStatus.sessionId, false).catch(() => false);
+    }
     wallpaperEngineHostVisibilityResidentMinimized = true;
     finishWallpaperEngineVisibleHostResume(win);
     cancelWallpaperEngineHostBoundsRestart();
@@ -3382,6 +3385,11 @@ function getAdaptiveWindowMinimumSize(display) {
 function updateMainWindowMinimumSize(win) {
   if (!win || win.isDestroyed()) return;
   const minimum = getAdaptiveWindowMinimumSize(getWindowDisplay(win));
+  const key = `${minimum.width}x${minimum.height}`;
+  // Native setMinimumSize re-applies the frame on Windows; calling it on every
+  // move/resize event made interactive drags needlessly heavy.
+  if (win.__mineradioMinimumSizeKey === key) return;
+  win.__mineradioMinimumSizeKey = key;
   win.setMinimumSize(minimum.width, minimum.height);
 }
 
@@ -4285,6 +4293,7 @@ ipcMain.handle('mineradio-wallpaper-engine-runtime-status', async (event, payloa
 ipcMain.handle('mineradio-wallpaper-engine-start-scene', async (event, payload = {}) => {
   let operation = 0;
   let startedSessionId = '';
+  let temporaryHostTopmost = false;
   try {
     if (!isTrustedWallpaperEngineIpc(event)) return { ok: false, error: 'WALLPAPER_ENGINE_UNTRUSTED_CALLER' };
     operation = ++wallpaperEngineCaptureOperation;
@@ -4298,6 +4307,18 @@ ipcMain.handle('mineradio-wallpaper-engine-start-scene', async (event, payload =
     const display = physicalBounds.display;
     const targetFps = wallpaperEngineTargetFps(display, payload.fps);
     const hostCornerRadius = wallpaperEngineHostCornerRadius(mainWindow);
+    // Wallpaper Engine's pop-out is created as a foreground window. Keep the
+    // transparent host above it while the pop-out is being launched, aligned
+    // and embedded behind the host, so opening a scene never covers the UI.
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
+      && desktopMode.enabled !== true && !mainWindow.isAlwaysOnTop()) {
+      try {
+        mainWindow.setAlwaysOnTop(true);
+        temporaryHostTopmost = true;
+      } catch (_) {
+        temporaryHostTopmost = false;
+      }
+    }
     const result = await wallpaperEngineRuntime.start(String(payload.id || ''), {
       // The native scene follows the authoritative BrowserWindow content rect;
       // renderer innerWidth/innerHeight can be stale during a DPI transition.
@@ -4369,6 +4390,10 @@ ipcMain.handle('mineradio-wallpaper-engine-start-scene', async (event, payload =
       clearWallpaperEngineCaptureGrant();
     }
     return { ok: false, error: error.code || error.message || 'WALLPAPER_ENGINE_SCENE_START_FAILED', sessionId: startedSessionId };
+  } finally {
+    if (temporaryHostTopmost && mainWindow && !mainWindow.isDestroyed()) {
+      try { mainWindow.setAlwaysOnTop(false); } catch (_) { }
+    }
   }
 });
 
@@ -4413,10 +4438,14 @@ ipcMain.handle('mineradio-wallpaper-engine-prepare-glass-capture', async (event,
   if (!/^[a-f0-9]{24}$/i.test(sessionId)) return { ok: false, error: 'WALLPAPER_ENGINE_SESSION_INVALID' };
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()
     || wallpaperEngineHostVisibilitySuspended) {
+    if (typeof wallpaperEngineRuntime.setDwmSurfaceCaptureShell === 'function') {
+      await wallpaperEngineRuntime.setDwmSurfaceCaptureShell(sessionId, false).catch(() => false);
+    }
     return { ok: false, error: 'WALLPAPER_GLASS_CAPTURE_HOST_HIDDEN' };
   }
   const captureOperation = wallpaperEngineCaptureOperation;
   const glassOperation = ++wallpaperEngineGlassCaptureOperation;
+  let captureShellNeedsHide = false;
   try {
     const status = wallpaperEngineRuntime.getStatus();
     if (!status || status.active !== true || status.sessionId !== sessionId
@@ -4424,6 +4453,7 @@ ipcMain.handle('mineradio-wallpaper-engine-prepare-glass-capture', async (event,
       || status.dwmGlassSurfaceReady !== true || status.dwmGlassSurfaceActive !== true) {
       return { ok: false, error: 'WALLPAPER_ENGINE_DWM_GLASS_SURFACE_UNAVAILABLE' };
     }
+    captureShellNeedsHide = true;
     const source = await wallpaperEngineRuntime.getDwmGlassCaptureSource(sessionId, {
       timeoutMs: 1800,
       pollIntervalMs: 60,
@@ -4460,6 +4490,10 @@ ipcMain.handle('mineradio-wallpaper-engine-prepare-glass-capture', async (event,
       error: String(error && (error.code || error.message || error.name) || error || 'WALLPAPER_GLASS_CAPTURE_PREPARE_FAILED').slice(0, 500),
     };
   } finally {
+    if (captureShellNeedsHide
+      && typeof wallpaperEngineRuntime.setDwmSurfaceCaptureShell === 'function') {
+      await wallpaperEngineRuntime.setDwmSurfaceCaptureShell(sessionId, false).catch(() => false);
+    }
     if (wallpaperEngineCaptureGrant
       && wallpaperEngineCaptureGrant.kind === 'dwm-glass'
       && wallpaperEngineCaptureGrant.operation === glassOperation) {

@@ -142,7 +142,7 @@ const CUEFIELD_FEEDBACK_FILE = process.env.CUEFIELD_FEEDBACK_FILE || path.join(_
 const LISTEN_SYNC_JOURNAL_FILE = process.env.MINERADIO_LISTEN_SYNC_FILE || path.join(__dirname, 'data', 'listen-sync-journal.json');
 const LISTEN_SYNC_JOURNAL_LIMIT = 600;
 const APP_PACKAGE = readPackageInfo();
-const APP_VERSION = process.env.MINERADIO_VERSION || APP_PACKAGE.version || '2.2.0';
+const APP_VERSION = process.env.MINERADIO_VERSION || APP_PACKAGE.version || '3.0.0';
 const UPDATE_CONFIG = readUpdateConfig(APP_PACKAGE);
 const qishuiAudioDecryptor = new TrackDecryptor();
 const qishuiAudioDecryptCache = new Map();
@@ -1215,6 +1215,7 @@ function classifyQQPlaybackRestriction(info, session) {
   return playbackRestriction('qq', 'url_unavailable', 'QQ 音乐没有返回播放地址，可能受版权、会员或官方客户端限制', 'switch_source', { code, rawMessage: rawMsg });
 }
 const NETEASE_QUALITY_CANDIDATES = [
+  { level: 'sky',      br: 1999000, label: '沉浸环绕声', svip: true },
   { level: 'jymaster', br: 1999000, label: '超清母带', svip: true },
   { level: 'hires',    br: 1999000, label: '高清臻音' },
   { level: 'lossless', br: 1411000, label: '无损' },
@@ -1234,6 +1235,7 @@ const QQ_QUALITY_CANDIDATE_TEMPLATES = [
 ];
 function normalizeQualityPreference(value) {
   const raw = String(value || '').toLowerCase().trim();
+  if (['sky', 'immersive', 'surround', 'c51'].includes(raw)) return 'sky';
   if (['jymaster', 'master', 'studio', 'svip'].includes(raw)) return 'jymaster';
   if (['hires', 'hi-res', 'highres', 'zhenyin', 'spatial'].includes(raw)) return 'hires';
   if (['lossless', 'flac', 'sq'].includes(raw)) return 'lossless';
@@ -1246,6 +1248,17 @@ function qualityCandidatesFrom(target, candidates) {
   let start = candidates.findIndex(item => item.level === target);
   if (start < 0) start = 0;
   return candidates.slice(start);
+}
+function neteaseResolvedQualityLevel(requestedLevel, data) {
+  const actual = String(data && data.level || '').trim().toLowerCase();
+  if (actual === 'jyeffect') return actual;
+  if (NETEASE_QUALITY_CANDIDATES.some(item => item.level === actual)) return actual;
+  return normalizeQualityPreference(requestedLevel);
+}
+function neteaseQualityLabelForLevel(level) {
+  if (level === 'jyeffect') return '高清环绕声';
+  const item = NETEASE_QUALITY_CANDIDATES.find(candidate => candidate.level === level);
+  return item ? item.label : '';
 }
 function hasNeteaseSvip(loginInfo) {
   return !!(loginInfo && loginInfo.loggedIn && (loginInfo.vipLevel === 'svip' || loginInfo.isSvip));
@@ -4061,26 +4074,36 @@ async function resolveNeteaseDirectSongUrl(id, loginInfo, qualityPreference) {
     try {
       // 优先用 v1 接口 (支持更高音质 level 字段)
       let result;
-      try {
+      if (q.level === 'sky') {
         result = await promiseWithTimeout(
           song_url_v1({ id, level: q.level, cookie: userCookie }),
           Math.min(2600, Math.max(500, resolveDeadline - Date.now())),
           'NETEASE_DIRECT_URL_TIMEOUT'
         );
-      } catch (e) {
-        lastError = e;
-        if (resolveDeadline - Date.now() < 500) throw e;
-        result = await promiseWithTimeout(
-          song_url({ id, br: q.br, cookie: userCookie }),
-          Math.min(2200, Math.max(500, resolveDeadline - Date.now())),
-          'NETEASE_LEGACY_URL_TIMEOUT'
-        );
+      } else {
+        try {
+          result = await promiseWithTimeout(
+            song_url_v1({ id, level: q.level, cookie: userCookie }),
+            Math.min(2600, Math.max(500, resolveDeadline - Date.now())),
+            'NETEASE_DIRECT_URL_TIMEOUT'
+          );
+        } catch (e) {
+          lastError = e;
+          if (resolveDeadline - Date.now() < 500) throw e;
+          result = await promiseWithTimeout(
+            song_url({ id, br: q.br, cookie: userCookie }),
+            Math.min(2200, Math.max(500, resolveDeadline - Date.now())),
+            'NETEASE_LEGACY_URL_TIMEOUT'
+          );
+        }
       }
       const d = result.body && result.body.data && result.body.data[0];
       if (d) lastData = d;
       const url = d && d.url;
       const freeTrial = d && d.freeTrialInfo;
-      console.log('[SongUrl]', q.level, '->', url ? 'OK' : 'no url', freeTrial ? '(TRIAL)' : '');
+      const resolvedLevel = neteaseResolvedQualityLevel(q.level, d);
+      const resolvedLabel = neteaseQualityLabelForLevel(resolvedLevel) || q.label;
+      console.log('[SongUrl]', q.level, '->', url ? 'OK' : 'no url', resolvedLevel !== q.level ? '(resolved ' + resolvedLevel + ')' : '', freeTrial ? '(TRIAL)' : '');
       let probe = null;
       if (url) {
         probe = probeCache.get(url);
@@ -4100,8 +4123,8 @@ async function resolveNeteaseDirectSongUrl(id, loginInfo, qualityPreference) {
           url,
           trial: false,
           playable: true,
-          level: q.level,
-          quality: q.label,
+          level: resolvedLevel,
+          quality: resolvedLabel,
           br: d.br,
           requestedQuality,
           probeStatus: probe.status,
@@ -4116,8 +4139,8 @@ async function resolveNeteaseDirectSongUrl(id, loginInfo, qualityPreference) {
           url,
           trial: true,
           playable: true,
-          level: q.level,
-          quality: q.label,
+          level: resolvedLevel,
+          quality: resolvedLabel,
           br: d.br,
           requestedQuality,
           trialInfo: freeTrial,

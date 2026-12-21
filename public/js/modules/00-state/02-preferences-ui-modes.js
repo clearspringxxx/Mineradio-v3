@@ -354,6 +354,7 @@ function applyDiyMode(on, opts) {
     var volume = document.getElementById('volume-control');
     if (quality) quality.classList.remove('open');
     if (volume) volume.classList.remove('open');
+    if (typeof soundFxClosePanel === 'function') soundFxClosePanel();
   }
   if (opts.toast) showToast(diyPlayerMode ? 'DIY 玩家模式已开启' : '已切回简约模式');
   if (opts.animate && window.gsap) {

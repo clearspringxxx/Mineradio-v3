@@ -29,7 +29,11 @@ const ENGINE_PROCESS_POLL_MS = 120;
 const ENGINE_PROCESS_STABLE_MS = 720;
 const ENGINE_READY_POLL_MS = 180;
 const ENGINE_READY_SUCCESS_COUNT = 2;
-const ENGINE_READY_CACHE_MS = 2500;
+// Readiness stays bound to the verified engine PID set and every start still
+// runs a fresh process probe, so the control-channel cache can live across
+// scene switches (and is refreshed by acknowledged location controls) instead
+// of forcing two extra readiness round-trips on every switch.
+const ENGINE_READY_CACHE_MS = 180000;
 const INITIAL_MUTE_RETRY_DELAYS_MS = Object.freeze([0, 120, 320, 700, 1300, 2200]);
 const INITIAL_MUTE_RETRY_DEADLINE_MS = 8000;
 const MUTE_REASSERT_DELAYS_MS = Object.freeze([80, 220, 650, 1500, 3200, 6500, 10000]);
@@ -70,6 +74,34 @@ function runtimeError(code) {
   const error = new Error(code);
   error.code = code;
   return error;
+}
+
+function stableWindowsPowerShellModulePath(env = process.env) {
+  const systemRoot = String(env && (env.SystemRoot || env.windir) || 'C:\\Windows').trim().replace(/[\\/]+$/, '');
+  const programFiles = String(env && env.ProgramFiles || 'C:\\Program Files').trim().replace(/[\\/]+$/, '');
+  const programW6432 = String(env && env.ProgramW6432 || programFiles).trim().replace(/[\\/]+$/, '');
+  const userProfile = String(env && env.USERPROFILE || '').trim().replace(/[\\/]+$/, '');
+  const trusted = [
+    systemRoot ? path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules') : '',
+    programFiles ? path.win32.join(programFiles, 'WindowsPowerShell', 'Modules') : '',
+    programW6432 && programW6432.toLowerCase() !== programFiles.toLowerCase()
+      ? path.win32.join(programW6432, 'WindowsPowerShell', 'Modules')
+      : '',
+    userProfile ? path.win32.join(userProfile, 'Documents', 'WindowsPowerShell', 'Modules') : '',
+  ].filter(Boolean);
+  const inherited = String(env && env.PSModulePath || '')
+    .split(';')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry
+      && !/\\WindowsApps\\Microsoft\.PowerShell_/i.test(entry)
+      && !(/\\PowerShell\\Modules(?:\\|$)/i.test(entry) && !/\\WindowsPowerShell\\/i.test(entry)));
+  const seen = new Set();
+  return [...trusted, ...inherited].filter((entry) => {
+    const key = entry.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).join(';');
 }
 
 function normalizeEngineProcessState(value) {
@@ -265,6 +297,8 @@ function signatureScript() {
     "$ErrorActionPreference = 'Stop'",
     "$target = [Environment]::GetEnvironmentVariable('MINERADIO_WE_SIGNATURE_TARGET', 'Process')",
     'if ([string]::IsNullOrWhiteSpace($target)) { throw \'Missing signature target\' }',
+    "$securityModule = [IO.Path]::Combine($PSHOME, 'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1')",
+    'if ([IO.File]::Exists($securityModule)) { Import-Module -Name $securityModule -Force -ErrorAction Stop }',
     '$signature = Get-AuthenticodeSignature -LiteralPath $target',
     '[pscustomobject]@{',
     '  status = [string]$signature.Status',
@@ -569,6 +603,8 @@ public sealed class MineradioWeWindowResult {
   public bool parked { get; set; }
   public bool aligned { get; set; }
   public bool rounded { get; set; }
+  public bool behindHost { get; set; }
+  public bool shellHidden { get; set; }
   public bool closePosted { get; set; }
   public bool closed { get; set; }
   public long left { get; set; }
@@ -586,6 +622,16 @@ public sealed class MineradioWeWindowResult {
 
 public static class MineradioWeWindowControl {
   const uint WM_CLOSE = 0x0010;
+  const uint SWP_NOSIZE = 0x0001;
+  const uint SWP_NOMOVE = 0x0002;
+  const uint SWP_NOZORDER = 0x0004;
+  const uint SWP_NOACTIVATE = 0x0010;
+  const uint SWP_FRAMECHANGED = 0x0020;
+  const uint SWP_NOOWNERZORDER = 0x0200;
+  const uint SWP_NOSENDCHANGING = 0x0400;
+  const int GWL_EXSTYLE = -20;
+  const int WS_EX_TOOLWINDOW = 0x00000080;
+  const int WS_EX_APPWINDOW = 0x00040000;
   const int SM_XVIRTUALSCREEN = 76;
   const int SM_YVIRTUALSCREEN = 77;
   const int SM_CXVIRTUALSCREEN = 78;
@@ -594,14 +640,31 @@ public static class MineradioWeWindowControl {
   [StructLayout(LayoutKind.Sequential)]
   struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
+  [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface ITaskbarList {
+    void HrInit();
+    void AddTab(IntPtr hWnd);
+    void DeleteTab(IntPtr hWnd);
+    void ActivateTab(IntPtr hWnd);
+    void SetActiveAlt(IntPtr hWnd);
+  }
+
+  [ComImport, Guid("56FDF344-FD6D-11d0-958A-006097C9A090"), ClassInterface(ClassInterfaceType.None)]
+  class TaskbarList { }
+
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hWnd, StringBuilder text, int maxCount);
   [DllImport("user32.dll", SetLastError=true)] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [DllImport("user32.dll", SetLastError=true)] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessageW(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll", SetLastError=true)] static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+  [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW", SetLastError=true)] static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int index);
+  [DllImport("user32.dll", EntryPoint="GetWindowLongW", SetLastError=true)] static extern int GetWindowLong32(IntPtr hWnd, int index);
+  [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW", SetLastError=true)] static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int index, IntPtr value);
+  [DllImport("user32.dll", EntryPoint="SetWindowLongW", SetLastError=true)] static extern int SetWindowLong32(IntPtr hWnd, int index, int value);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
   [DllImport("gdi32.dll", SetLastError=true)] static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int widthEllipse, int heightEllipse);
   [DllImport("user32.dll", SetLastError=true)] static extern int SetWindowRgn(IntPtr hWnd, IntPtr region, bool redraw);
   [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr handle);
@@ -679,6 +742,46 @@ public static class MineradioWeWindowControl {
     return true;
   }
 
+  static int GetExtendedStyle(IntPtr hWnd) {
+    if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, GWL_EXSTYLE).ToInt32();
+    return GetWindowLong32(hWnd, GWL_EXSTYLE);
+  }
+
+  static void SetExtendedStyle(IntPtr hWnd, int style) {
+    if (IntPtr.Size == 8) {
+      SetWindowLongPtr64(hWnd, GWL_EXSTYLE, new IntPtr(unchecked((long)(uint)style)));
+    } else {
+      SetWindowLong32(hWnd, GWL_EXSTYLE, style);
+    }
+    if (GetExtendedStyle(hWnd) != style) throw new Win32Exception(Marshal.GetLastWin32Error());
+  }
+
+  static bool IsolateFromShell(IntPtr hWnd) {
+    try {
+      int current = GetExtendedStyle(hWnd);
+      int desired = (current & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+      if (desired != current) {
+        SetExtendedStyle(hWnd, desired);
+        if (!SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) {
+          throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+      }
+      try {
+        ITaskbarList taskbar = (ITaskbarList)new TaskbarList();
+        taskbar.HrInit();
+        taskbar.DeleteTab(hWnd);
+        Marshal.FinalReleaseComObject(taskbar);
+      } catch { }
+      int applied = GetExtendedStyle(hWnd);
+      return (applied & WS_EX_TOOLWINDOW) != 0 && (applied & WS_EX_APPWINDOW) == 0;
+    } catch (Exception error) {
+      Console.Error.WriteLine("Source shell isolation failed: " + error.Message);
+      Console.Error.Flush();
+      return false;
+    }
+  }
+
   static MineradioWeWindowResult RunDpiAware(string action, string sourceId, string expectedTitle, string expectedExecutable, string hostWindowId, string hostExecutable, string hostCornerRadius) {
     IntPtr hWnd = ParseHandle(sourceId);
     if (!IsWindow(hWnd)) return new MineradioWeWindowResult { ok = true, missing = true };
@@ -695,6 +798,11 @@ public static class MineradioWeWindowControl {
       closeResult.missing = closeResult.closed;
       return closeResult;
     }
+    if (String.Equals(action, "isolate", StringComparison.OrdinalIgnoreCase)) {
+      MineradioWeWindowResult isolateResult = Snapshot(hWnd, processId);
+      isolateResult.shellHidden = IsolateFromShell(hWnd);
+      return isolateResult;
+    }
     if (String.Equals(action, "park", StringComparison.OrdinalIgnoreCase)) {
       RECT currentRect;
       if (!GetWindowRect(hWnd, out currentRect)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -702,10 +810,6 @@ public static class MineradioWeWindowControl {
       int height = Math.Max(1, currentRect.Bottom - currentRect.Top);
       int virtualRight = GetSystemMetrics(SM_XVIRTUALSCREEN) + Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
       int virtualBottom = GetSystemMetrics(SM_YVIRTUALSCREEN) + Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
-      const uint SWP_NOZORDER = 0x0004;
-      const uint SWP_NOACTIVATE = 0x0010;
-      const uint SWP_NOOWNERZORDER = 0x0200;
-      const uint SWP_NOSENDCHANGING = 0x0400;
       if (!SetWindowPos(hWnd, IntPtr.Zero, virtualRight - 1, virtualBottom - 1, width, height,
           SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING)) {
         throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -713,15 +817,25 @@ public static class MineradioWeWindowControl {
       MineradioWeWindowResult parkResult = Snapshot(hWnd, processId);
       parkResult.moved = true;
       parkResult.parked = parkResult.visibleWidth <= 1 && parkResult.visibleHeight <= 1;
+      parkResult.shellHidden = IsolateFromShell(hWnd);
       if (!parkResult.parked) throw new InvalidOperationException("Capture source window did not enter the parking strip");
       return parkResult;
     }
     if (!String.Equals(action, "embed", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Unsupported window control action");
+    bool shellHidden = IsolateFromShell(hWnd);
     IntPtr hostHWnd = ParseRawHandle(hostWindowId);
     if (!IsWindow(hostHWnd)) throw new InvalidOperationException("Host window is missing");
     ValidateProcess(hostHWnd, hostExecutable);
     RECT hostRect;
     if (!GetWindowRect(hostHWnd, out hostRect)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    // Wallpaper Engine opens its pop-out as a foreground window above the
+    // transparent Mineradio host. Stack it directly behind the host the moment
+    // it is embedded so the scene can never sit on top of the interface.
+    bool behindHost = false;
+    if (GetAncestor(hostHWnd, 2) == hostHWnd) {
+      behindHost = SetWindowPos(hWnd, hostHWnd, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
     RECT sourceRect;
     if (!GetWindowRect(hWnd, out sourceRect)) throw new Win32Exception(Marshal.GetLastWin32Error());
     bool rounded = ApplyCornerRegion(hWnd, sourceRect, hostCornerRadius);
@@ -735,6 +849,8 @@ public static class MineradioWeWindowControl {
     result.embedded = true;
     result.aligned = aligned;
     result.rounded = rounded;
+    result.behindHost = behindHost;
+    result.shellHidden = shellHidden;
     result.hostLeft = hostRect.Left;
     result.hostTop = hostRect.Top;
     result.hostRight = hostRect.Right;
@@ -1041,14 +1157,28 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
   }
 
   const uint DWM_TNP_RECTDESTINATION = 0x00000001;
+  const uint DWM_TNP_RECTSOURCE = 0x00000002;
   const uint DWM_TNP_OPACITY = 0x00000004;
   const uint DWM_TNP_VISIBLE = 0x00000008;
   const uint DWM_TNP_SOURCECLIENTAREAONLY = 0x00000010;
+  const uint SWP_NOSIZE = 0x0001;
+  const uint SWP_NOMOVE = 0x0002;
+  const uint SWP_NOZORDER = 0x0004;
   const uint SWP_NOACTIVATE = 0x0010;
+  const uint SWP_FRAMECHANGED = 0x0020;
   const uint SWP_SHOWWINDOW = 0x0040;
+  const uint SWP_NOOWNERZORDER = 0x0200;
+  const uint SWP_NOSENDCHANGING = 0x0400;
+  const int WM_SHOWWINDOW = 0x0018;
   const int WM_NCHITTEST = 0x0084;
   const int HTTRANSPARENT = -1;
+  const int GWL_EXSTYLE = -20;
+  const int WS_EX_TOOLWINDOW = 0x00000080;
+  const int WS_EX_APPWINDOW = 0x00040000;
+  const int WS_EX_LAYERED = 0x00080000;
+  const uint LWA_ALPHA = 0x00000002;
   const uint GA_ROOT = 2;
+  const uint GW_HWNDNEXT = 2;
   const uint MONITOR_DEFAULTTONEAREST = 2;
 
   [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -1069,6 +1199,15 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
   [DllImport("user32.dll")]
   static extern bool IsWindow(IntPtr hWnd);
 
+  [DllImport("user32.dll")]
+  static extern bool IsWindowVisible(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  static extern bool IsIconic(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  static extern IntPtr GetWindow(IntPtr hWnd, uint command);
+
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   static extern int GetWindowTextW(IntPtr hWnd, StringBuilder text, int maxCount);
 
@@ -1081,6 +1220,18 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
   [DllImport("user32.dll", SetLastError = true)]
   static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter,
     int x, int y, int width, int height, uint flags);
+
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+  static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int index);
+
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+  static extern int GetWindowLong32(IntPtr hWnd, int index);
+
+  [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+  static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int index, IntPtr value);
+
+  [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+  static extern int SetWindowLong32(IntPtr hWnd, int index, int value);
 
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   static extern IntPtr FindWindowEx(IntPtr parent, IntPtr childAfter,
@@ -1099,6 +1250,9 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
   static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom,
     int widthEllipse, int heightEllipse);
 
+  [DllImport("gdi32.dll", SetLastError = true)]
+  static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+
   [DllImport("user32.dll", SetLastError = true)]
   static extern int SetWindowRgn(IntPtr hWnd, IntPtr region, bool redraw);
 
@@ -1115,17 +1269,75 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
   [DllImport("dwmapi.dll")]
   static extern int DwmUnregisterThumbnail(IntPtr thumbnail);
 
+  delegate void MineradioWinEventProc(IntPtr hook, uint eventType, IntPtr hwnd,
+    int idObject, int idChild, uint eventThread, uint eventTime);
+
+  [DllImport("user32.dll")]
+  static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc,
+    MineradioWinEventProc lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+  [DllImport("user32.dll")]
+  static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+  [DllImport("user32.dll", SetLastError = true)]
+  static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint colorKey, byte alpha, uint flags);
+
+  [DllImport("user32.dll", SetLastError = true)]
+  static extern bool GetLayeredWindowAttributes(IntPtr hWnd, out uint colorKey, out byte alpha, out uint flags);
+
   readonly IntPtr hostWindow;
   readonly IntPtr sourceWindow;
   readonly string sourceTitle;
   readonly int windowCornerRadius;
   bool desktopIconLayeringEnabled;
+  bool sourceShellIsolated = false;
   readonly System.Windows.Forms.Timer followTimer;
+  readonly MineradioWinEventProc hostLocationChangeProc;
+  IntPtr hostLocationChangeHook = IntPtr.Zero;
+  bool followDirty = true;
+  bool surfacePlaced = false;
+  bool thumbnailPropsDirty = true;
+  IntPtr lastHostRoot = IntPtr.Zero;
+  int lastHostLeft = int.MinValue;
+  int lastHostTop = int.MinValue;
+  int lastHostRight = int.MinValue;
+  int lastHostBottom = int.MinValue;
   IntPtr thumbnail = IntPtr.Zero;
   int lastWidth = -1;
   int lastHeight = -1;
   int lastRadius = -1;
   int consecutiveFollowFailures = 0;
+  readonly object sourceMoveLock = new object();
+  readonly AutoResetEvent sourceMoveSignal = new AutoResetEvent(false);
+  readonly ManualResetEvent sourceMoveStop = new ManualResetEvent(false);
+  Thread sourceMoveThread;
+  bool sourceMovePending = false;
+  int pendingSourceX = 0;
+  int pendingSourceY = 0;
+  int pendingSourceWidth = -1;
+  int pendingSourceHeight = -1;
+  int pendingSourceRadius = -1;
+  int pendingSourceCropX = 0;
+  int pendingSourceCropY = 0;
+  int pendingSourceCropWidth = -1;
+  int pendingSourceCropHeight = -1;
+  int requestedSourceX = int.MinValue;
+  int requestedSourceY = int.MinValue;
+  int requestedSourceWidth = -1;
+  int requestedSourceHeight = -1;
+  int requestedSourceRadius = -1;
+  int requestedSourceCropX = 0;
+  int requestedSourceCropY = 0;
+  int requestedSourceCropWidth = -1;
+  int requestedSourceCropHeight = -1;
+  bool sourceHiddenWithLayering = false;
+  int appliedSourceWidth = -1;
+  int appliedSourceHeight = -1;
+  int appliedSourceRadius = -1;
+  int appliedSourceCropX = int.MinValue;
+  int appliedSourceCropY = int.MinValue;
+  int appliedSourceCropWidth = -1;
+  int appliedSourceCropHeight = -1;
   IntPtr desktopIconHost = IntPtr.Zero;
   int visualOpacity = 255;
   int visualPositionX = 0;
@@ -1145,15 +1357,31 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
     visualPositionY = Math.Max(-500000, Math.Min(500000, initialPositionY));
     visualScale = Math.Max(1000000, Math.Min(1600000, initialScale));
     FormBorderStyle = FormBorderStyle.None;
-    // A normal top-level style lets Electron obtain an exact WGC source for
-    // the SVG sampler. DeleteTab below keeps this implementation surface out
-    // of the user's taskbar without adding a second visible glass layer.
-    ShowInTaskbar = true;
+    // Stay out of the taskbar and Alt+Tab by default. The helper briefly
+    // restores a normal top-level Shell style only while WGC selects it.
+    ShowInTaskbar = false;
     StartPosition = FormStartPosition.Manual;
+    try {
+      RECT initialHostRect;
+      if (GetWindowRect(hostWindow, out initialHostRect)) {
+        Bounds = Rectangle.FromLTRB(initialHostRect.Left, initialHostRect.Top,
+          initialHostRect.Right, initialHostRect.Bottom);
+      }
+    } catch { }
     BackColor = Color.Black;
     Text = "Mineradio WE DWM Surface";
+    hostLocationChangeProc = delegate(IntPtr hook, uint eventType, IntPtr hwnd,
+        int idObject, int idChild, uint eventThread, uint eventTime) {
+      // Follow the Electron host from its own WM_MOVE/WM_SIZE events instead of
+      // waiting for the next polling tick. The 60ms timer left the DWM surface
+      // trailing the dragged window by tens of pixels, which showed through the
+      // transparent host as visible lag and torn frames.
+      if (hwnd != hostWindow || idObject != 0 || idChild != 0) return;
+      if (IsDisposed || !IsHandleCreated) return;
+      try { FollowHost(); } catch { }
+    };
     followTimer = new System.Windows.Forms.Timer();
-    followTimer.Interval = 60;
+    followTimer.Interval = 16;
     followTimer.Tick += delegate {
       try { FollowHost(); }
       catch (Exception error) {
@@ -1177,12 +1405,27 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
       message.Result = new IntPtr(HTTRANSPARENT);
       return;
     }
+    if (message.Msg == WM_SHOWWINDOW && message.WParam != IntPtr.Zero && thumbnail == IntPtr.Zero) {
+      // Never let the freshly created helper surface flash above Mineradio
+      // before OnShown's first FollowHost places it behind the host/source.
+      try {
+        if (IsWindow(hostWindow) && GetAncestor(hostWindow, GA_ROOT) == hostWindow) {
+          SetWindowPos(Handle, hostWindow, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
+      } catch { }
+    }
     base.WndProc(ref message);
   }
 
   protected override void OnShown(EventArgs eventArgs) {
     base.OnShown(eventArgs);
+    SetCaptureShellVisible(false);
+    EnsureSourceShellIsolated();
+    StartSourceMoveWorker();
     FollowHost();
+    hostLocationChangeHook = SetWinEventHook(0x800B, 0x800B, IntPtr.Zero,
+      hostLocationChangeProc, 0, 0, 0);
     followTimer.Start();
     Thread inputThread = new Thread(delegate() {
       try {
@@ -1194,8 +1437,24 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
             try {
               if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(delegate() {
                 ActivateThumbnail();
-                Console.WriteLine("{\"ok\":true,\"dwm\":true,\"active\":true,\"surfaceWindowHandle\":"
+                Console.WriteLine("{\"ok\":true,\"dwm\":true,\"active\":true,\"captureShell\":false,\"surfaceWindowHandle\":"
                   + Handle.ToInt64() + "}");
+                Console.Out.Flush();
+              }));
+            } catch { }
+            continue;
+          }
+          if (command.StartsWith("T|", StringComparison.Ordinal)) {
+            string value = command.Substring(2);
+            if (!String.Equals(value, "0", StringComparison.Ordinal)
+                && !String.Equals(value, "1", StringComparison.Ordinal)) continue;
+            bool visible = String.Equals(value, "1", StringComparison.Ordinal);
+            try {
+              if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(delegate() {
+                bool applied = SetCaptureShellVisible(visible);
+                Console.WriteLine("{\"ok\":" + (applied ? "true" : "false")
+                  + ",\"captureShell\":true,\"visible\":"
+                  + (visible ? "true" : "false") + "}");
                 Console.Out.Flush();
               }));
             } catch { }
@@ -1210,6 +1469,7 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
               if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(delegate() {
                 desktopIconLayeringEnabled = enabled;
                 if (!enabled) desktopIconHost = IntPtr.Zero;
+                followDirty = true;
                 FollowHost();
                 Console.WriteLine("{\"ok\":true,\"iconLayering\":true,\"enabled\":"
                   + (enabled ? "true" : "false") + "}");
@@ -1232,6 +1492,8 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
                 visualPositionX = Math.Max(-500000, Math.Min(500000, nextPositionX));
                 visualPositionY = Math.Max(-500000, Math.Min(500000, nextPositionY));
                 visualScale = Math.Max(1000000, Math.Min(1600000, nextScale));
+                thumbnailPropsDirty = true;
+                followDirty = true;
                 FollowHost();
                 Console.WriteLine("{\"ok\":true,\"visual\":true,\"opacity\":" + visualOpacity
                   + ",\"positionX\":" + visualPositionX + ",\"positionY\":" + visualPositionY
@@ -1258,6 +1520,12 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
 
   protected override void OnFormClosed(FormClosedEventArgs eventArgs) {
     followTimer.Stop();
+    if (hostLocationChangeHook != IntPtr.Zero) {
+      UnhookWinEvent(hostLocationChangeHook);
+      hostLocationChangeHook = IntPtr.Zero;
+    }
+    RestoreSourceLayering();
+    sourceMoveStop.Set();
     if (thumbnail != IntPtr.Zero) {
       DwmUnregisterThumbnail(thumbnail);
       thumbnail = IntPtr.Zero;
@@ -1344,11 +1612,24 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
   }
 
   static void ApplyCornerRegion(IntPtr hWnd, int width, int height, int radius) {
+    ApplyCornerRegion(hWnd, 0, 0, width, height, radius);
+  }
+
+  static void ApplyCornerRegion(IntPtr hWnd, int left, int top, int width, int height, int radius) {
     if (radius <= 0) {
-      SetWindowRgn(hWnd, IntPtr.Zero, true);
+      if (left == 0 && top == 0) {
+        SetWindowRgn(hWnd, IntPtr.Zero, true);
+        return;
+      }
+      IntPtr rect = CreateRectRgn(left, top, left + width, top + height);
+      if (rect == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+      if (SetWindowRgn(hWnd, rect, true) == 0) {
+        DeleteObject(rect);
+        throw new Win32Exception(Marshal.GetLastWin32Error());
+      }
       return;
     }
-    IntPtr region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+    IntPtr region = CreateRoundRectRgn(left, top, left + width + 1, top + height + 1, radius * 2, radius * 2);
     if (region == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
     if (SetWindowRgn(hWnd, region, true) == 0) {
       DeleteObject(region);
@@ -1357,20 +1638,264 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
     // SetWindowRgn owns the region after a successful call.
   }
 
+  static IntPtr GetExtendedStyle(IntPtr hWnd) {
+    if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, GWL_EXSTYLE);
+    return new IntPtr(GetWindowLong32(hWnd, GWL_EXSTYLE));
+  }
+
+  static void SetExtendedStyle(IntPtr hWnd, int style) {
+    if (IntPtr.Size == 8) {
+      SetWindowLongPtr64(hWnd, GWL_EXSTYLE, new IntPtr(unchecked((long)(uint)style)));
+    } else {
+      SetWindowLong32(hWnd, GWL_EXSTYLE, style);
+    }
+    if (GetExtendedStyle(hWnd).ToInt32() != style) {
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+  }
+
+  bool SetCaptureShellVisible(bool visible) {
+    if (!IsHandleCreated || IsDisposed) return false;
+    try {
+      int current = GetExtendedStyle(Handle).ToInt32();
+      int desired = visible
+        ? (current & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+        : (current & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+      if (desired != current) {
+        SetExtendedStyle(Handle, desired);
+        if (!SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) {
+          throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+      }
+      try {
+        ITaskbarList taskbar = (ITaskbarList)new TaskbarList();
+        taskbar.HrInit();
+        if (visible) taskbar.AddTab(Handle);
+        else taskbar.DeleteTab(Handle);
+        Marshal.FinalReleaseComObject(taskbar);
+      } catch { }
+      return true;
+    } catch (Exception error) {
+      Console.Error.WriteLine(error.Message);
+      Console.Error.Flush();
+      return false;
+    }
+  }
+
+  bool EnsureSourceShellIsolated() {
+    try {
+      if (!IsWindow(sourceWindow)) return false;
+      int current = GetExtendedStyle(sourceWindow).ToInt32();
+      bool styleReady = (current & WS_EX_TOOLWINDOW) != 0 && (current & WS_EX_APPWINDOW) == 0;
+      if (sourceShellIsolated && styleReady) return true;
+      int desired = (current & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+      if (desired != current) {
+        SetExtendedStyle(sourceWindow, desired);
+        if (!SetWindowPos(sourceWindow, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)) {
+          throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+      }
+      if (!sourceShellIsolated || !styleReady) {
+        try {
+          ITaskbarList taskbar = (ITaskbarList)new TaskbarList();
+          taskbar.HrInit();
+          taskbar.DeleteTab(sourceWindow);
+          Marshal.FinalReleaseComObject(taskbar);
+        } catch { }
+      }
+      int applied = GetExtendedStyle(sourceWindow).ToInt32();
+      sourceShellIsolated = (applied & WS_EX_TOOLWINDOW) != 0 && (applied & WS_EX_APPWINDOW) == 0;
+      return sourceShellIsolated;
+    } catch (Exception error) {
+      Console.Error.WriteLine("Source shell isolation failed: " + error.Message);
+      Console.Error.Flush();
+      sourceShellIsolated = false;
+      return false;
+    }
+  }
+
+  bool EnsureSourceLayeredHidden() {
+    try {
+      if (!IsWindow(sourceWindow)) return false;
+      int current = GetExtendedStyle(sourceWindow).ToInt32();
+      int desired = current | WS_EX_LAYERED;
+      if (desired != current) SetExtendedStyle(sourceWindow, desired);
+      if ((GetExtendedStyle(sourceWindow).ToInt32() & WS_EX_LAYERED) == 0) return false;
+      if (!SetLayeredWindowAttributes(sourceWindow, 0, 0, LWA_ALPHA)) return false;
+      return true;
+    } catch (Exception error) {
+      Console.Error.WriteLine("Source layering failed: " + error.Message);
+      Console.Error.Flush();
+      return false;
+    }
+  }
+
+  bool IsSourceLayeringHidden() {
+    try {
+      if ((GetExtendedStyle(sourceWindow).ToInt32() & WS_EX_LAYERED) == 0) return false;
+      uint colorKey, flags;
+      byte alpha;
+      if (!GetLayeredWindowAttributes(sourceWindow, out colorKey, out alpha, out flags)) return false;
+      return (flags & LWA_ALPHA) != 0 && alpha == 0;
+    } catch { return false; }
+  }
+
+  void RestoreSourceLayering() {
+    if (!sourceHiddenWithLayering) return;
+    sourceHiddenWithLayering = false;
+    try {
+      if (IsWindow(sourceWindow)) {
+        SetLayeredWindowAttributes(sourceWindow, 0, 255, LWA_ALPHA);
+      }
+    } catch { }
+  }
+
   void ActivateThumbnail() {
     if (thumbnail != IntPtr.Zero) return;
     int result = DwmRegisterThumbnail(Handle, sourceWindow, out thumbnail);
     if (result != 0 || thumbnail == IntPtr.Zero) {
       throw new InvalidOperationException("DwmRegisterThumbnail failed: 0x" + result.ToString("X8"));
     }
+    // DWM thumbnails keep sampling a layered window whose on-screen alpha is
+    // zero. Hide the real source behind the opaque helper while leaving it
+    // aligned to the host so Wallpaper Engine still maps the real cursor; if
+    // the layered style cannot be applied, the worker parks it off screen.
+    sourceHiddenWithLayering = EnsureSourceLayeredHidden();
+    thumbnailPropsDirty = true;
+    followDirty = true;
     FollowHost();
-    // Keep the priming HWND a normal Shell capture target until WGC is already
-    // live. Removing the taskbar tab earlier makes CreateForWindow reject it.
+    // WGC is already live by this point. Return to a tool window so the
+    // implementation surface stays out of both the taskbar and Alt+Tab.
+    SetCaptureShellVisible(false);
+  }
+
+  void StartSourceMoveWorker() {
+    if (sourceMoveThread != null) return;
+    sourceMoveThread = new Thread(SourceMoveLoop);
+    sourceMoveThread.IsBackground = true;
+    sourceMoveThread.Start();
+  }
+
+  void SourceMoveLoop() {
+    WaitHandle[] handles = new WaitHandle[] { sourceMoveSignal, sourceMoveStop };
+    while (true) {
+      int signaled = WaitHandle.WaitAny(handles);
+      if (signaled == 1) return;
+      while (true) {
+        int x, y, width, height, radius, cropX, cropY, cropWidth, cropHeight;
+        lock (sourceMoveLock) {
+          if (!sourceMovePending) break;
+          sourceMovePending = false;
+          x = pendingSourceX;
+          y = pendingSourceY;
+          width = pendingSourceWidth;
+          height = pendingSourceHeight;
+          radius = pendingSourceRadius;
+          cropX = pendingSourceCropX;
+          cropY = pendingSourceCropY;
+          cropWidth = pendingSourceCropWidth;
+          cropHeight = pendingSourceCropHeight;
+        }
+        if (!IsWindow(sourceWindow)) continue;
+        try {
+          // Never call this on the UI thread: the source belongs to Wallpaper
+          // Engine's own process, and a cross-process move can wait on its
+          // message loop. Doing that inline stalled the visible DWM surface
+          // (and the WinEvent hook) behind the source window during drags.
+          bool sourceGeometryChanged = width != appliedSourceWidth || height != appliedSourceHeight
+            || radius != appliedSourceRadius || cropX != appliedSourceCropX || cropY != appliedSourceCropY
+            || cropWidth != appliedSourceCropWidth || cropHeight != appliedSourceCropHeight;
+          if (SetWindowPos(sourceWindow, Handle, x, y, width, height,
+              SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSENDCHANGING)) {
+            if (sourceGeometryChanged) {
+              if (sourceHiddenWithLayering) EnsureSourceLayeredHidden();
+              // Clip the source to the visible crop rectangle, not to the
+              // oversized source window: DWM thumbnails are not clipped by the
+              // destination window's region, so only the source region rounds
+              // the corners, and the oversized bottom/right edges would leave
+              // square scene triangles outside the other three arcs.
+              ApplyCornerRegion(sourceWindow, cropX, cropY, cropWidth, cropHeight, radius);
+              appliedSourceWidth = width;
+              appliedSourceHeight = height;
+              appliedSourceRadius = radius;
+              appliedSourceCropX = cropX;
+              appliedSourceCropY = cropY;
+              appliedSourceCropWidth = cropWidth;
+              appliedSourceCropHeight = cropHeight;
+              if (thumbnail != IntPtr.Zero && !IsDisposed && IsHandleCreated) {
+                try {
+                  // DWM maps the thumbnail crop against the source window's
+                  // surface geometry. Re-apply the properties once the source
+                  // actually takes its new size so a startup or scale change
+                  // cannot leave the scene rendered at a stale size.
+                  BeginInvoke(new Action(delegate() {
+                    thumbnailPropsDirty = true;
+                    followDirty = true;
+                    try { FollowHost(); } catch { }
+                  }));
+                } catch { }
+              }
+            }
+          }
+        } catch { }
+      }
+    }
+  }
+
+  void ScheduleSourceRect(int x, int y, int width, int height, int radius,
+      int cropX, int cropY, int cropWidth, int cropHeight) {
+    lock (sourceMoveLock) {
+      if (requestedSourceX == x && requestedSourceY == y
+          && requestedSourceWidth == width && requestedSourceHeight == height
+          && requestedSourceRadius == radius
+          && requestedSourceCropX == cropX && requestedSourceCropY == cropY
+          && requestedSourceCropWidth == cropWidth && requestedSourceCropHeight == cropHeight) return;
+      requestedSourceX = x;
+      requestedSourceY = y;
+      requestedSourceWidth = width;
+      requestedSourceHeight = height;
+      requestedSourceRadius = radius;
+      requestedSourceCropX = cropX;
+      requestedSourceCropY = cropY;
+      requestedSourceCropWidth = cropWidth;
+      requestedSourceCropHeight = cropHeight;
+      pendingSourceX = x;
+      pendingSourceY = y;
+      pendingSourceWidth = width;
+      pendingSourceHeight = height;
+      pendingSourceRadius = radius;
+      pendingSourceCropX = cropX;
+      pendingSourceCropY = cropY;
+      pendingSourceCropWidth = cropWidth;
+      pendingSourceCropHeight = cropHeight;
+      sourceMovePending = true;
+    }
+    sourceMoveSignal.Set();
+  }
+
+  void ParkSource(int width, int height, int radius) {
+    // DWM thumbnails keep rendering live frames of an off-screen source
+    // window. Parking the source outside the virtual desktop keeps it off
+    // screen entirely, so a slow source window can never expose itself as a
+    // ghost next to the host while the helper surface follows the drag.
+    Rectangle virtualScreen = SystemInformation.VirtualScreen;
+    ScheduleSourceRect(virtualScreen.Left - width - 64, virtualScreen.Top, width, height, radius, 0, 0, width, height);
+  }
+
+  void EnsureSurfaceZOrder(IntPtr surfaceInsertAfter) {
+    if (thumbnail == IntPtr.Zero || surfaceInsertAfter == IntPtr.Zero) return;
     try {
-      ITaskbarList taskbar = (ITaskbarList)new TaskbarList();
-      taskbar.HrInit();
-      taskbar.DeleteTab(Handle);
-      Marshal.FinalReleaseComObject(taskbar);
+      if (!IsWindowVisible(hostWindow) || IsIconic(hostWindow)) return;
+      // Activating the host without moving it raises it to the top of the
+      // Z order and leaves the click-through helper behind whatever windows
+      // were between them, which hides the scene. Put the helper straight
+      // back beneath the host (or desktop icon host) whenever it slipped.
+      if (GetWindow(surfaceInsertAfter, GW_HWNDNEXT) != Handle) {
+        SetWindowPos(Handle, surfaceInsertAfter, 0, 0, 0, 0,
+          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      }
     } catch { }
   }
 
@@ -1382,12 +1907,20 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
     if (!String.Equals(WindowTitle(sourceWindow), sourceTitle, StringComparison.Ordinal)) {
       throw new InvalidOperationException("DWM source window identity changed");
     }
+    EnsureSourceShellIsolated();
+    if (thumbnail != IntPtr.Zero && sourceHiddenWithLayering
+        && !IsSourceLayeringHidden()) {
+      if (!EnsureSourceLayeredHidden()) {
+        sourceHiddenWithLayering = false;
+        followDirty = true;
+      }
+    }
     RECT hostRect;
     if (!GetWindowRect(hostWindow, out hostRect)) throw new Win32Exception(Marshal.GetLastWin32Error());
     int width = Math.Max(1, hostRect.Right - hostRect.Left);
     int height = Math.Max(1, hostRect.Bottom - hostRect.Top);
     int radius = ResolveCornerRadius(hostRect);
-
+    IntPtr hostRoot = GetAncestor(hostWindow, GA_ROOT);
     // There is deliberately no second native glass window. The single base
     // DWM surface is captured directly and cropped by Chromium only inside the
     // existing control bar, avoiding an extra transparent layer in the UI.
@@ -1395,7 +1928,6 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
     // above DefView inside Explorer's icon WorkerW. Keep that same icon host
     // between Mineradio and the one base DWM surface. Normal top-level windows
     // may opt in too; unrelated WorkerW children retain the exact fallback.
-    IntPtr hostRoot = GetAncestor(hostWindow, GA_ROOT);
     // A hot flag change may overlap the native reparenting transition by one
     // follow tick. Resolve the real icon host whenever the authoritative host
     // is currently a child, so a top-level surface is never ordered relative
@@ -1406,48 +1938,82 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
     if (iconHost != IntPtr.Zero && hostRoot != hostWindow && hostRoot != iconHost) iconHost = IntPtr.Zero;
     IntPtr hostLayer = hostRoot != IntPtr.Zero && hostRoot != hostWindow ? hostRoot : hostWindow;
     IntPtr surfaceInsertAfter = iconHost != IntPtr.Zero ? iconHost : hostLayer;
+    if (!followDirty && surfacePlaced
+        && hostRect.Left == lastHostLeft && hostRect.Top == lastHostTop
+        && hostRect.Right == lastHostRight && hostRect.Bottom == lastHostBottom
+        && radius == lastRadius && hostRoot == lastHostRoot) {
+      EnsureSurfaceZOrder(surfaceInsertAfter);
+      consecutiveFollowFailures = 0;
+      return;
+    }
+
+    // Visual scale/position are applied by rendering the source window larger
+    // than the host and cropping the matching sub-rectangle through the DWM
+    // thumbnail. The thumbnail destination stays exactly on the helper client
+    // (never a negative-origin overscan rectangle, which DWM clips against the
+    // source surface and leaves a black top-left band or a shrunken scene).
+    double positionX = visualPositionX / 500000.0;
+    double positionY = visualPositionY / 500000.0;
+    double requestedScale = visualScale / 1000000.0;
+    double automaticOverscan = 1.0 + Math.Max(Math.Abs(positionX), Math.Abs(positionY)) * 0.18;
+    double appliedScale = Math.Max(requestedScale, automaticOverscan);
+    int destinationWidth = Math.Max(width, (int)Math.Round(width * appliedScale));
+    int destinationHeight = Math.Max(height, (int)Math.Round(height * appliedScale));
+    int travelX = Math.Max(0, (destinationWidth - width) / 2);
+    int travelY = Math.Max(0, (destinationHeight - height) / 2);
+    int destinationLeft = -travelX + (int)Math.Round(travelX * positionX);
+    int destinationTop = -travelY + (int)Math.Round(travelY * positionY);
+    int sourceLeft = Math.Max(0, Math.Min(Math.Max(0, destinationWidth - width), -destinationLeft));
+    int sourceTop = Math.Max(0, Math.Min(Math.Max(0, destinationHeight - height), -destinationTop));
+
     if (thumbnail != IntPtr.Zero) {
       if (!SetWindowPos(Handle, surfaceInsertAfter, hostRect.Left, hostRect.Top, width, height,
           SWP_NOACTIVATE | SWP_SHOWWINDOW)) throw new Win32Exception(Marshal.GetLastWin32Error());
-      if (!SetWindowPos(sourceWindow, Handle, hostRect.Left, hostRect.Top, width, height,
-          SWP_NOACTIVATE | SWP_SHOWWINDOW)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      // Keep the invisible source on the same oversized rectangle the thumbnail
+      // crops from so Wallpaper Engine still maps the real cursor to the same
+      // scene point; the worker applies the move so the helper UI thread stays
+      // free. The source region is clipped to the exact host-visible crop so
+      // even a transient layered-style reset by Wallpaper Engine can never
+      // expose the oversized source outside the Mineradio window as a ghost.
+      if (sourceHiddenWithLayering) {
+        ScheduleSourceRect(hostRect.Left + destinationLeft, hostRect.Top + destinationTop,
+          destinationWidth, destinationHeight, radius, sourceLeft, sourceTop, width, height);
+      } else {
+        ParkSource(destinationWidth, destinationHeight, radius);
+      }
     } else {
       // Until WGC has primed the SVG sampler, show the real source above the
       // empty DWM destination so startup never flashes a black base frame.
       if (!SetWindowPos(sourceWindow, surfaceInsertAfter, hostRect.Left, hostRect.Top, width, height,
-          SWP_NOACTIVATE | SWP_SHOWWINDOW)) throw new Win32Exception(Marshal.GetLastWin32Error());
+          SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSENDCHANGING)) throw new Win32Exception(Marshal.GetLastWin32Error());
       if (!SetWindowPos(Handle, sourceWindow, hostRect.Left, hostRect.Top, width, height,
           SWP_NOACTIVATE | SWP_SHOWWINDOW)) throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
     if (width != lastWidth || height != lastHeight || radius != lastRadius) {
       ApplyCornerRegion(Handle, width, height, radius);
-      ApplyCornerRegion(sourceWindow, width, height, radius);
+      if (thumbnail == IntPtr.Zero) ApplyCornerRegion(sourceWindow, width, height, radius);
       lastWidth = width;
       lastHeight = height;
       lastRadius = radius;
+      thumbnailPropsDirty = true;
     }
 
-    if (thumbnail != IntPtr.Zero) {
+    if (thumbnail != IntPtr.Zero && thumbnailPropsDirty) {
       DWM_THUMBNAIL_PROPERTIES properties = new DWM_THUMBNAIL_PROPERTIES();
-      properties.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY
+      properties.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY
         | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY;
-      double positionX = visualPositionX / 500000.0;
-      double positionY = visualPositionY / 500000.0;
-      double requestedScale = visualScale / 1000000.0;
-      double automaticOverscan = 1.0 + Math.Max(Math.Abs(positionX), Math.Abs(positionY)) * 0.18;
-      double appliedScale = Math.Max(requestedScale, automaticOverscan);
-      int destinationWidth = Math.Max(width, (int)Math.Round(width * appliedScale));
-      int destinationHeight = Math.Max(height, (int)Math.Round(height * appliedScale));
-      int travelX = Math.Max(0, (destinationWidth - width) / 2);
-      int travelY = Math.Max(0, (destinationHeight - height) / 2);
-      int destinationLeft = -travelX + (int)Math.Round(travelX * positionX);
-      int destinationTop = -travelY + (int)Math.Round(travelY * positionY);
       properties.rcDestination = new RECT {
-        Left = destinationLeft,
-        Top = destinationTop,
-        Right = destinationLeft + destinationWidth,
-        Bottom = destinationTop + destinationHeight
+        Left = 0,
+        Top = 0,
+        Right = width,
+        Bottom = height
+      };
+      properties.rcSource = new RECT {
+        Left = sourceLeft,
+        Top = sourceTop,
+        Right = sourceLeft + width,
+        Bottom = sourceTop + height
       };
       properties.opacity = (byte)visualOpacity;
       properties.fVisible = true;
@@ -1456,7 +2022,15 @@ public sealed class MineradioWeDwmSurfaceHost : Form {
       if (result != 0) {
         throw new InvalidOperationException("DwmUpdateThumbnailProperties failed: 0x" + result.ToString("X8"));
       }
+      thumbnailPropsDirty = false;
     }
+    lastHostLeft = hostRect.Left;
+    lastHostTop = hostRect.Top;
+    lastHostRight = hostRect.Right;
+    lastHostBottom = hostRect.Bottom;
+    lastHostRoot = hostRoot;
+    surfacePlaced = true;
+    followDirty = false;
     consecutiveFollowFailures = 0;
   }
 
@@ -1535,6 +2109,73 @@ function wallpaperControlCommandLine(executable, args) {
   return `${quoteWindowsArgument(executable)}${argumentLine ? ` ${argumentLine}` : ''}`;
 }
 
+function execFileWithWindowsVerbatim(file, args, options, callback) {
+  if (!options || options.windowsVerbatimArguments !== true) {
+    return childProcess.execFile(file, args, options, callback);
+  }
+  const encoding = options.encoding && Buffer.isEncoding(options.encoding) ? options.encoding : 'utf8';
+  const maxBuffer = Number.isFinite(options.maxBuffer) ? Math.max(1, options.maxBuffer) : 32 * 1024;
+  const child = childProcess.spawn(file, args, {
+    cwd: options.cwd,
+    env: options.env,
+    argv0: options.argv0,
+    windowsHide: options.windowsHide !== false,
+    windowsVerbatimArguments: true,
+    shell: false,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  let settled = false;
+  let timer = null;
+  const finish = (error) => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    if (typeof callback === 'function') callback(error, stdout, stderr);
+  };
+  const collect = (target, chunk) => {
+    const text = String(chunk || '');
+    if (Buffer.byteLength(target + text, encoding) > maxBuffer) {
+      const error = new Error('stdout maxBuffer length exceeded');
+      error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+      try { child.kill(); } catch (_) { }
+      finish(error);
+      return false;
+    }
+    return true;
+  };
+  child.stdout.setEncoding(encoding);
+  child.stderr.setEncoding(encoding);
+  child.stdout.on('data', (chunk) => {
+    if (!settled && collect(stdout, chunk)) stdout += String(chunk || '');
+  });
+  child.stderr.on('data', (chunk) => {
+    if (!settled && collect(stderr, chunk)) stderr += String(chunk || '');
+  });
+  child.once('error', finish);
+  child.once('close', (code, signal) => {
+    if (code === 0 && signal === null) {
+      finish(null);
+      return;
+    }
+    const error = new Error(`Command failed with exit code ${code}${signal ? ` (${signal})` : ''}`);
+    error.code = code;
+    error.signal = signal;
+    finish(error);
+  });
+  if (Number(options.timeout) > 0) {
+    timer = setTimeout(() => {
+      const error = new Error('Command timed out');
+      error.killed = true;
+      error.signal = 'SIGTERM';
+      try { child.kill(); } catch (_) { }
+      finish(error);
+    }, Number(options.timeout));
+  }
+  return child;
+}
+
 function defaultEngineProcessProbe(powerShellExecutable, nativeTempPath, expectedExecutable) {
   return new Promise((resolve) => {
     childProcess.execFile(powerShellExecutable || 'powershell.exe', [
@@ -1551,6 +2192,7 @@ function defaultEngineProcessProbe(powerShellExecutable, nativeTempPath, expecte
       shell: false,
       env: {
         ...process.env,
+        PSModulePath: stableWindowsPowerShellModulePath(process.env),
         TEMP: nativeTempPath,
         TMP: nativeTempPath,
         MINERADIO_NATIVE_TEMP_DIR: nativeTempPath,
@@ -1600,7 +2242,7 @@ class WallpaperEngineRuntime {
     this.desktopCapturer = options.desktopCapturer || defaultDesktopCapturer();
     this.discoverSteamLibraries = options.discoverSteamLibraries || defaultDiscoverSteamLibraries;
     this.execFile = options.execFile || childProcess.execFile;
-    this.controlExecFile = options.controlExecFile || childProcess.execFile;
+    this.controlExecFile = options.controlExecFile || execFileWithWindowsVerbatim;
     this.spawn = options.spawn || childProcess.spawn;
     this.platform = options.platform || process.platform;
     this.arch = options.arch || process.arch;
@@ -1691,6 +2333,7 @@ class WallpaperEngineRuntime {
       sourceWindowEmbedded: !!(session.windowEmbedding && session.windowEmbedding.embedded),
       sourceWindowAligned: !!(session.windowEmbedding && session.windowEmbedding.aligned),
       sourceWindowRounded: !!(session.windowEmbedding && session.windowEmbedding.rounded),
+      sourceWindowShellHidden: !!(session.windowEmbedding && session.windowEmbedding.shellHidden),
       sourceWindowParked: !!(session.windowParking && session.windowParking.parked),
       sourceWindowVisibleWidth: Math.max(0, Number(session.windowEmbedding && session.windowEmbedding.visibleWidth) || 0),
       sourceWindowVisibleHeight: Math.max(0, Number(session.windowEmbedding && session.windowEmbedding.visibleHeight) || 0),
@@ -1718,6 +2361,7 @@ class WallpaperEngineRuntime {
       dwmSurfaceReady: session.dwmSurfaceReady === true,
       dwmSurfaceHelperPid: Math.max(0, Number(session.dwmSurfaceHelperPid) || 0),
       dwmSurfaceWindowId: Math.max(0, Number(session.dwmSurfaceWindowId) || 0),
+      dwmSurfaceCaptureShellVisible: session.dwmSurfaceCaptureShellVisible === true,
       dwmDesktopIconLayering: session.dwmDesktopIconLayering === true,
       dwmVisualOpacity: Math.max(0.15, Math.min(1, Number(session.dwmVisualOpacity) || 1)),
       dwmVisualPositionX: Math.max(-0.5, Math.min(0.5, Number(session.dwmVisualPositionX) || 0)),
@@ -1787,6 +2431,7 @@ class WallpaperEngineRuntime {
     fs.mkdirSync(this.nativeTempPath, { recursive: true });
     return {
       ...process.env,
+      PSModulePath: stableWindowsPowerShellModulePath(process.env),
       TEMP: this.nativeTempPath,
       TMP: this.nativeTempPath,
       MINERADIO_NATIVE_TEMP_DIR: this.nativeTempPath,
@@ -1805,6 +2450,10 @@ class WallpaperEngineRuntime {
     session.dwmSurfaceActive = false;
     session.dwmSurfaceHelperPid = 0;
     session.dwmSurfaceWindowId = 0;
+    session.dwmSurfaceCaptureShellVisible = false;
+    session.dwmSurfaceCaptureShellAckVisible = false;
+    session.dwmSurfaceCaptureShellAckOk = false;
+    session.dwmSurfaceCaptureShellAckToken = (Number(session.dwmSurfaceCaptureShellAckToken) || 0) + 1;
     session.dwmDesktopIconLayering = false;
     session.dwmDesktopIconLayeringAckToken = (Number(session.dwmDesktopIconLayeringAckToken) || 0) + 1;
     session.dwmGlassSurfaceReady = false;
@@ -1937,6 +2586,10 @@ class WallpaperEngineRuntime {
       session.dwmSurfaceHelperPid = Math.max(0, Number(child.pid) || 0);
       session.dwmSurfaceReady = false;
       session.dwmSurfaceActive = false;
+      session.dwmSurfaceCaptureShellVisible = false;
+      session.dwmSurfaceCaptureShellAckVisible = false;
+      session.dwmSurfaceCaptureShellAckOk = false;
+      session.dwmSurfaceCaptureShellAckToken = (Number(session.dwmSurfaceCaptureShellAckToken) || 0) + 1;
       session.dwmGlassSurfaceReady = false;
       session.dwmGlassSurfaceActive = false;
       session.dwmGlassSurfaceWindowId = 0;
@@ -1967,6 +2620,15 @@ class WallpaperEngineRuntime {
                 && result.active === true && session.dwmSurfaceProcess === child
                 && Number(result.surfaceWindowHandle) === Number(session.dwmSurfaceWindowId)) {
                 session.dwmSurfaceActive = true;
+                if (result.captureShell === false) session.dwmSurfaceCaptureShellVisible = false;
+              }
+              if (result && result.captureShell === true && typeof result.visible === 'boolean'
+                && session.dwmSurfaceProcess === child) {
+                const accepted = result.ok === true;
+                session.dwmSurfaceCaptureShellAckOk = accepted;
+                session.dwmSurfaceCaptureShellAckVisible = result.visible;
+                if (accepted) session.dwmSurfaceCaptureShellVisible = result.visible;
+                session.dwmSurfaceCaptureShellAckToken = (Number(session.dwmSurfaceCaptureShellAckToken) || 0) + 1;
               }
               if (result && result.ok === true && result.iconLayering === true
                 && typeof result.enabled === 'boolean' && session.dwmSurfaceProcess === child) {
@@ -1981,6 +2643,9 @@ class WallpaperEngineRuntime {
                 session.dwmGlassSurfaceWindowId = session.dwmSurfaceWindowId;
                 session.dwmGlassSurfaceReady = session.dwmGlassSurfaceWindowId > 0;
                 session.dwmDesktopIconLayering = result.desktopIconLayering === true;
+                session.dwmSurfaceCaptureShellVisible = false;
+                session.dwmSurfaceCaptureShellAckVisible = false;
+                session.dwmSurfaceCaptureShellAckOk = false;
                 finish(true);
                 return;
               }
@@ -2021,6 +2686,10 @@ class WallpaperEngineRuntime {
           session.dwmSurfaceActive = false;
           session.dwmSurfaceHelperPid = 0;
           session.dwmSurfaceWindowId = 0;
+          session.dwmSurfaceCaptureShellVisible = false;
+          session.dwmSurfaceCaptureShellAckVisible = false;
+          session.dwmSurfaceCaptureShellAckOk = false;
+          session.dwmSurfaceCaptureShellAckToken = (Number(session.dwmSurfaceCaptureShellAckToken) || 0) + 1;
           session.dwmDesktopIconLayering = false;
           session.dwmDesktopIconLayeringAckToken = (Number(session.dwmDesktopIconLayeringAckToken) || 0) + 1;
           session.dwmGlassSurfaceReady = false;
@@ -2097,6 +2766,44 @@ class WallpaperEngineRuntime {
     return { ok: true, updated: true, ...this._publicSession(session) };
   }
 
+  async _setDwmSurfaceCaptureShell(session, visible = false) {
+    visible = visible === true;
+    if (!session || session.dwmSurfaceReady !== true || !session.dwmSurfaceProcess
+      || !session.dwmSurfaceProcess.stdin) return false;
+    const child = session.dwmSurfaceProcess;
+    const stdin = child.stdin;
+    if (stdin.destroyed === true || stdin.writableEnded === true) return false;
+    const ackToken = Number(session.dwmSurfaceCaptureShellAckToken) || 0;
+    try {
+      stdin.write(`T|${visible ? 1 : 0}\n`, 'ascii');
+    } catch (_) {
+      return false;
+    }
+    const deadline = this.now() + 2200;
+    while (this.now() <= deadline) {
+      if (this.disposed || this.active !== session || session.stopping === true
+        || session.dwmSurfaceProcess !== child) return false;
+      if ((Number(session.dwmSurfaceCaptureShellAckToken) || 0) > ackToken) {
+        if (session.dwmSurfaceCaptureShellAckVisible !== visible) {
+          await this.sleep(20);
+          continue;
+        }
+        return session.dwmSurfaceCaptureShellAckOk === true
+          && session.dwmSurfaceCaptureShellVisible === visible;
+      }
+      await this.sleep(20);
+    }
+    return false;
+  }
+
+  async setDwmSurfaceCaptureShell(expectedSessionId = '', visible = false) {
+    const session = this.active;
+    expectedSessionId = String(expectedSessionId || '');
+    if (!session || (expectedSessionId && session.sessionId !== expectedSessionId)
+      || this.disposed || session.stopping === true) return false;
+    return this._setDwmSurfaceCaptureShell(session, visible === true);
+  }
+
   async activateDwmSurface(expectedSessionId = '') {
     const session = this.active;
     expectedSessionId = String(expectedSessionId || '');
@@ -2107,12 +2814,16 @@ class WallpaperEngineRuntime {
       || !session.dwmSurfaceProcess.stdin) {
       throw runtimeError('WALLPAPER_ENGINE_DWM_SURFACE_FAILED');
     }
-    if (session.dwmSurfaceActive === true) return this._publicSession(session);
+    if (session.dwmSurfaceActive === true) {
+      await this._setDwmSurfaceCaptureShell(session, false);
+      return this._publicSession(session);
+    }
     const child = session.dwmSurfaceProcess;
     const stdin = child.stdin;
     if (stdin.destroyed === true || stdin.writableEnded === true) {
       throw runtimeError('WALLPAPER_ENGINE_DWM_SURFACE_FAILED');
     }
+    await this._setDwmSurfaceCaptureShell(session, false);
     try { stdin.write('D\n', 'ascii'); }
     catch (_) { throw runtimeError('WALLPAPER_ENGINE_DWM_SURFACE_FAILED'); }
     const deadline = this.now() + 2200;
@@ -2220,31 +2931,39 @@ class WallpaperEngineRuntime {
     }
     const timeoutMs = Math.max(200, Math.min(5000, Number(options.timeoutMs) || 1800));
     const pollMs = Math.max(20, Math.min(250, Number(options.pollIntervalMs) || 60));
-    const deadline = this.now() + timeoutMs;
-    while (this.now() <= deadline) {
-      if (this.disposed || this.active !== session || session.stopping === true
-        || session.dwmGlassSurfaceReady !== true
-        || String(Math.max(0, Number(session.dwmGlassSurfaceWindowId) || 0)) !== expectedWindowId) {
-        throw runtimeError('WALLPAPER_ENGINE_REFRESH_SUPERSEDED');
-      }
-      let sources = [];
-      try {
-        sources = await this.desktopCapturer.getSources({
-          types: ['window'],
-          thumbnailSize: { width: 0, height: 0 },
-          fetchWindowIcons: false,
+    let shellExposed = false;
+    try {
+      shellExposed = await this._setDwmSurfaceCaptureShell(session, true);
+      if (!shellExposed) throw runtimeError('WALLPAPER_ENGINE_DWM_CAPTURE_SHELL_FAILED');
+      const deadline = this.now() + timeoutMs;
+      while (this.now() <= deadline) {
+        if (this.disposed || this.active !== session || session.stopping === true
+          || session.dwmGlassSurfaceReady !== true
+          || String(Math.max(0, Number(session.dwmGlassSurfaceWindowId) || 0)) !== expectedWindowId) {
+          throw runtimeError('WALLPAPER_ENGINE_REFRESH_SUPERSEDED');
+        }
+        let sources = [];
+        try {
+          sources = await this.desktopCapturer.getSources({
+            types: ['window'],
+            thumbnailSize: { width: 0, height: 0 },
+            fetchWindowIcons: false,
+          });
+        } catch (_) { }
+        if (!Array.isArray(sources)) sources = [];
+        const matched = sources.find((source) => {
+          const match = /^window:(\d+):\d+$/.exec(String(source && source.id || ''));
+          return !!match && match[1] === expectedWindowId
+            && String(source && source.name || '') === 'Mineradio WE DWM Surface';
         });
-      } catch (_) { }
-      if (!Array.isArray(sources)) sources = [];
-      const matched = sources.find((source) => {
-        const match = /^window:(\d+):\d+$/.exec(String(source && source.id || ''));
-        return !!match && match[1] === expectedWindowId
-          && String(source && source.name || '') === 'Mineradio WE DWM Surface';
-      });
-      if (matched) return matched;
-      await this.sleep(pollMs);
+        if (matched) return matched;
+        await this.sleep(pollMs);
+      }
+      throw runtimeError('WALLPAPER_ENGINE_DWM_GLASS_CAPTURE_SOURCE_TIMEOUT');
+    } catch (error) {
+      if (shellExposed) await this._setDwmSurfaceCaptureShell(session, false);
+      throw error;
     }
-    throw runtimeError('WALLPAPER_ENGINE_DWM_GLASS_CAPTURE_SOURCE_TIMEOUT');
   }
 
   _sessionPointerRelayCanPost(session) {
@@ -2606,6 +3325,12 @@ class WallpaperEngineRuntime {
   async _nativeWindowControl(action, details = {}) {
     const sourceId = String(details.sourceId || '');
     if (!/^window:\d+:\d+$/.test(sourceId)) throw runtimeError('WALLPAPER_ENGINE_WINDOW_SOURCE_INVALID');
+    const helperSource = Buffer.from(nativeWindowControlScript(), 'base64').toString('utf16le');
+    const helperDigest = crypto.createHash('sha256').update(helperSource).digest('hex').slice(0, 20);
+    const helperFile = path.join(this.nativeTempPath, `wallpaper-engine-window-control-${helperDigest}.ps1`);
+    if (!fs.existsSync(helperFile)) {
+      fs.writeFileSync(helperFile, `\uFEFF${helperSource}`, 'utf8');
+    }
     return new Promise((resolve, reject) => {
       let settled = false;
       const finish = (error, stdout, stderr) => {
@@ -2635,8 +3360,10 @@ class WallpaperEngineRuntime {
           '-NoLogo',
           '-NoProfile',
           '-NonInteractive',
-          '-EncodedCommand',
-          nativeWindowControlScript(),
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          helperFile,
         ], {
           encoding: 'utf8',
           windowsHide: true,
@@ -2699,7 +3426,7 @@ class WallpaperEngineRuntime {
     return new Promise((resolve, reject) => {
       try {
         const verbatimArgs = verbatimWallpaperControlArguments(args);
-        const controlExecutable = verbatimArgs ? path.basename(executable) : executable;
+        const controlExecutable = executable;
         const controlArgs = verbatimArgs || args;
         this.controlExecFile(controlExecutable, controlArgs, {
           encoding: 'utf8',
@@ -2708,7 +3435,10 @@ class WallpaperEngineRuntime {
           maxBuffer: 32 * 1024,
           shell: false,
           windowsVerbatimArguments: !!verbatimArgs,
-          ...(verbatimArgs ? { cwd: path.dirname(executable) } : {}),
+          ...(verbatimArgs ? {
+            argv0: quoteWindowsArgument(executable),
+            cwd: path.dirname(executable),
+          } : {}),
         }, (error, _stdout, stderr) => {
           if (error) {
             const action = String(args && args[1] || 'control').replace(/[^a-z0-9_-]/gi, '').slice(0, 48) || 'control';
@@ -2939,6 +3669,9 @@ class WallpaperEngineRuntime {
       // It deliberately does not mutate Windows' persistent Core Audio state.
       session.audioPropertySuppressed = true;
       session.audioMuted = true;
+      // An acknowledged location control proves the engine's control channel
+      // is alive right now; keep the PID-bound readiness cache warm.
+      this.engineReadyAt = this.now();
       return true;
     })();
     session.muteApplyPromise = operation;
@@ -2996,17 +3729,21 @@ class WallpaperEngineRuntime {
     const session = this.active;
     expectedSessionId = String(expectedSessionId || '');
     if (!session || (expectedSessionId && session.sessionId !== expectedSessionId)) return false;
-    const muted = await this._applySessionMute(session);
-    if (!muted || this.active !== session || session.stopping === true) return false;
     if (!session.windowEmbedding || session.windowEmbedding.aligned !== true) return false;
+    // Reasserting the location-scoped mute and warming the DWM helper only
+    // depend on the already embedded source, so run both concurrently: the
+    // transient control CLI round-trip no longer adds to the PowerShell/C#
+    // helper start-up on every scene switch.
+    const mutePromise = this._applySessionMute(session).catch(() => false);
+    const surfacePromise = this._startSessionDwmSurface(session).catch(() => false);
+    const [muted, surfaceReady] = await Promise.all([mutePromise, surfacePromise]);
+    if (!muted || this.active !== session || session.stopping === true) return false;
     // Keep the native WE source physically aligned behind Mineradio so the
     // engine continues to read the real Windows cursor. DWM mirrors that live
     // surface into a click-through helper directly beneath the transparent
     // Electron host; unlike Chromium window capture, it does not bake a second
     // delayed cursor into the picture.
-    const surfaceReady = await this._startSessionDwmSurface(session).catch(() => false);
-    if (!surfaceReady || this.active !== session || session.stopping === true
-      || session.dwmSurfaceReady !== true) return false;
+    if (!surfaceReady || session.dwmSurfaceReady !== true) return false;
     this._stopSessionPointerRelay(session);
     session.windowParking = null;
     this._scheduleSessionMuteReassertions(session);
@@ -3895,6 +4632,10 @@ class WallpaperEngineRuntime {
       dwmSurfaceActive: false,
       dwmSurfaceHelperPid: 0,
       dwmSurfaceWindowId: 0,
+      dwmSurfaceCaptureShellVisible: false,
+      dwmSurfaceCaptureShellAckVisible: false,
+      dwmSurfaceCaptureShellAckOk: false,
+      dwmSurfaceCaptureShellAckToken: 0,
       dwmSurfaceRetryTimer: null,
       dwmDesktopIconLayering: false,
       dwmDesktopIconLayeringAckToken: 0,
@@ -3959,26 +4700,43 @@ class WallpaperEngineRuntime {
       }
       if (generation !== this.generation || this.disposed) throw runtimeError('WALLPAPER_ENGINE_START_SUPERSEDED');
 
-      startStage = 'ensure-engine-ready';
-      session.executable = await this._ensureEngineReady(installation.executable);
-      if (generation !== this.generation || this.disposed || this.pending !== session) {
-        throw runtimeError('WALLPAPER_ENGINE_START_SUPERSEDED');
-      }
       session.muteProperties = sanitizeMuteProperties(target && target.muteProperties);
-      startStage = 'prepare-silent-project';
-      session.launchFile = projectStat
-        ? await this._prepareSilentLaunchFile(session, projectFile, scenePackage)
-        : scenePackage;
+      startStage = 'ensure-engine-ready';
+      const engineReadyPromise = this._ensureEngineReady(installation.executable);
+      engineReadyPromise.catch(() => {});
       const previous = this.active;
       if (previous && previous.sessionId !== session.sessionId) {
+        // Switching scenes: the warm-engine check, silent project staging and
+        // closing the old pop-out are independent, so overlap them. This hides
+        // the engine process probe and file staging behind the native close
+        // instead of adding them to the critical path of every switch.
+        const launchFilePromise = projectStat
+          ? this._prepareSilentLaunchFile(session, projectFile, scenePackage)
+          : Promise.resolve(scenePackage);
+        launchFilePromise.catch(() => {});
         startStage = 'close-previous-window';
-        const stoppedPrevious = await this.stop(previous.sessionId);
+        const [executable, launchFile, stoppedPrevious] = await Promise.all([
+          engineReadyPromise,
+          launchFilePromise,
+          this.stop(previous.sessionId),
+        ]);
+        session.executable = executable;
+        session.launchFile = launchFile;
         if (!stoppedPrevious || stoppedPrevious.stopped !== true) {
           throw runtimeError(stoppedPrevious && stoppedPrevious.reason || 'WALLPAPER_ENGINE_WINDOW_CLOSE_FAILED');
         }
         if (generation !== this.generation || this.disposed || this.pending !== session) {
           throw runtimeError('WALLPAPER_ENGINE_START_SUPERSEDED');
         }
+      } else {
+        session.executable = await engineReadyPromise;
+        if (generation !== this.generation || this.disposed || this.pending !== session) {
+          throw runtimeError('WALLPAPER_ENGINE_START_SUPERSEDED');
+        }
+        startStage = 'prepare-silent-project';
+        session.launchFile = projectStat
+          ? await this._prepareSilentLaunchFile(session, projectFile, scenePackage)
+          : scenePackage;
       }
       startStage = 'open-initial-window';
       await this._openInitialSessionWindow(session, generation);
@@ -4143,6 +4901,7 @@ class WallpaperEngineRuntime {
 module.exports = {
   WallpaperEngineRuntime,
   safeRuntimeOptions,
+  stableWindowsPowerShellModulePath,
   readWallpaperPackageScene,
   forceSceneAudioSilent,
   nativeDwmThumbnailSurfaceScript,

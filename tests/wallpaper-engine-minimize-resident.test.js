@@ -11,6 +11,11 @@ const libraryText = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules'
 assert.match(mainText, /let\s+wallpaperEngineHostVisibilityResidentMinimized\s*=\s*false;/);
 assert.match(mainText, /\^minimi\[sz\]e/);
 assert.match(mainText, /captureMode\s*===\s*'dwm-thumbnail'[\s\S]{0,160}dwmSurfaceReady\s*===\s*true/);
+assert.match(
+  mainText,
+  /dwmSurfaceReady\s*===\s*true\)[\s\S]{0,420}setDwmSurfaceCaptureShell\(runtimeStatus\.sessionId,\s*false\)[\s\S]{0,440}preserved:\s*true/,
+  'resident minimize must hide the DWM helper capture shell without stopping the native Scene'
+);
 assert.match(mainText, /preserved:\s*true/);
 assert.match(mainText, /phase:\s*'resident'/);
 assert.match(mainText, /forceVisibleHost:\s*true/);

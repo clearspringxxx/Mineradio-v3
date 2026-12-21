@@ -385,10 +385,11 @@ async function fetchBeatPrefetchAudioUrl(song) {
     return '/api/audio?url=' + encodeURIComponent(resolved.url);
   }
   var isQQ = songProviderKey(song) === 'qq';
-  var requestedQuality = normalizePlaybackQualityForProvider(getPlaybackQualityForSong(song), isQQ ? 'qq' : 'netease');
-  if (!isQQ && requestedQuality === 'jymaster' && !hasProviderSvip('netease', loginStatus)) requestedQuality = 'hires';
-  var runtimeQualityCap = playbackQualityCapValue(song, isQQ ? 'qq' : 'netease');
-  if (playbackQualityAboveCap(requestedQuality, isQQ ? 'qq' : 'netease', runtimeQualityCap)) requestedQuality = runtimeQualityCap;
+  var playbackProvider = isQQ ? 'qq' : 'netease';
+  var requestedQuality = normalizePlaybackQualityForProvider(getPlaybackQualityForSong(song), playbackProvider);
+  if (isNeteaseSvipQuality(requestedQuality, playbackProvider) && !hasProviderSvip('netease', loginStatus)) requestedQuality = 'hires';
+  var runtimeQualityCap = playbackQualityCapValue(song, playbackProvider);
+  if (playbackQualityAboveCap(requestedQuality, playbackProvider, runtimeQualityCap)) requestedQuality = runtimeQualityCap;
   var qualityParam = '&quality=' + encodeURIComponent(requestedQuality);
   var neteaseMatchQuery = typeof neteasePlaybackMatchQuery === 'function' ? neteasePlaybackMatchQuery(song) : '';
   var data = isQQ

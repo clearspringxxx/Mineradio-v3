@@ -486,14 +486,25 @@ body.desktop-shell #desktop-window-shell {
   position: fixed;
   inset: 0;
   overflow: hidden;
+  background: transparent;
   border-radius: 34px;
   clip-path: inset(0 round 34px);
-  background: transparent;
-  box-shadow: 0 24px 80px rgba(0, 0, 0, .46);
-  transform: translateZ(0);
   transform-origin: 50% 54%;
-  will-change: transform, opacity, filter;
-  transition: border-radius .22s ease, box-shadow .22s ease, clip-path .22s ease, transform .22s cubic-bezier(.2, .8, .2, 1), opacity .18s ease, filter .22s ease
+  transition: transform .22s cubic-bezier(.2, .8, .2, 1), opacity .18s ease
+}
+
+/* Keep one rounded window silhouette around every layer (page, splash and the
+   native DWM scene), matching the radius forwarded to the WE helper. The rim
+   uses a mid-tone line so the rounded arcs stay visible on both the dark top
+   band and the bright scene/desktop behind the lower corners. */
+body.desktop-shell #desktop-window-shell::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 450;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(120, 120, 130, .68), inset 0 0 0 2px rgba(255, 255, 255, .14);
+  pointer-events: none
 }
 
 body.desktop-shell.desktop-maximized #desktop-window-shell,
@@ -505,10 +516,16 @@ html:fullscreen body.desktop-shell #desktop-window-shell {
   box-shadow: none !important
 }
 
+body.desktop-shell.desktop-maximized #desktop-window-shell::before,
+body.desktop-shell.desktop-fullscreen #desktop-window-shell::before,
+body.desktop-shell.desktop-wallpaper-mode #desktop-window-shell::before,
+html:fullscreen body.desktop-shell #desktop-window-shell::before {
+  content: none
+}
+
 body.desktop-shell.desktop-window-minimizing #desktop-window-shell {
   opacity: .08;
-  transform: translate3d(0, 18px, 0) scale(.965);
-  filter: blur(6px) saturate(.85)
+  transform: translate3d(0, 18px, 0) scale(.965)
 }
 
 body.desktop-shell.desktop-window-restoring #desktop-window-shell {
@@ -518,13 +535,11 @@ body.desktop-shell.desktop-window-restoring #desktop-window-shell {
 @keyframes desktop-window-restore {
   from {
     opacity: .01;
-    transform: translate3d(0, 18px, 0) scale(.97);
-    filter: blur(7px) saturate(.9)
+    transform: translate3d(0, 18px, 0) scale(.97)
   }
   to {
     opacity: 1;
-    transform: translateZ(0) scale(1);
-    filter: none
+    transform: scale(1)
   }
 }
 
@@ -892,7 +907,6 @@ body.desktop-shell.desktop-fullscreen #top-right {
   overflow: hidden;
   isolation: isolate;
   border-radius: 0;
-  clip-path: inset(0);
   background: #000;
   opacity: 0;
   visibility: hidden;
@@ -988,6 +1002,15 @@ body.wallpaper-engine-dwm-active.wallpaper-engine-glass-sampler-ready #wallpaper
   transition-delay: 0s
 }
 
+/* While switching between native Wallpaper Engine scenes the outgoing frame is
+   held on top of the transparent host. The WGC sampler frame is already the
+   final DWM-composed view, so it must not inherit the capture-mode zoom. */
+body.wallpaper-engine-switch-hold #wallpaper-engine-layer #wallpaper-engine-freeze {
+  transform: none;
+  opacity: 1;
+  visibility: visible
+}
+
 #wallpaper-engine-layer.image-ready #wallpaper-engine-image,
 #wallpaper-engine-layer.video-ready #wallpaper-engine-video {
   opacity: var(--wallpaper-engine-visual-opacity, 1)
@@ -1004,8 +1027,8 @@ body.desktop-shell #wallpaper-engine-layer,
 body.desktop-shell #wallpaper-engine-image,
 body.desktop-shell #wallpaper-engine-video,
 body.desktop-shell #wallpaper-engine-freeze {
-  border-radius: 34px;
-  clip-path: inset(0 round 34px)
+  border-radius: 0;
+  clip-path: none
 }
 
 body.desktop-shell.desktop-maximized #wallpaper-engine-layer,
@@ -5935,6 +5958,242 @@ body:not(.controls-visible) .lyric-timing-control::before,
   transform: none
 }
 
+.sound-fx-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center
+}
+
+.sound-fx-control .ctrl-btn {
+  position: relative;
+  z-index: 2
+}
+
+.sound-fx-control.has-effect .ctrl-btn {
+  color: rgba(204, 250, 246, .98);
+  background: rgba(86, 224, 255, .085);
+  box-shadow: inset 0 0 0 1px rgba(86, 224, 255, .16), 0 0 18px rgba(86, 224, 255, .10);
+  text-shadow: 0 0 12px rgba(86, 224, 255, .25)
+}
+
+.sound-fx-popover {
+  position: absolute;
+  left: 50%;
+  bottom: 46px;
+  transform: translateX(-50%) translateY(8px);
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(520px, calc(100vh - 120px));
+  padding: 10px;
+  border-radius: 16px;
+  border: 1px solid rgba(157, 184, 207, .28);
+  background: linear-gradient(160deg, rgba(20, 22, 28, .97), rgba(8, 9, 13, .99));
+  backdrop-filter: blur(24px) saturate(1.22);
+  -webkit-backdrop-filter: blur(24px) saturate(1.22);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .62), inset 0 1px 0 rgba(255, 255, 255, .11);
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s, transform .2s;
+  z-index: 12;
+  overflow-y: auto;
+  overscroll-behavior: contain
+}
+
+.sound-fx-control.open .sound-fx-popover {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0)
+}
+
+.sound-fx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px
+}
+
+.sound-fx-head > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0
+}
+
+.sound-fx-head strong {
+  font-size: 12px;
+  color: rgba(255, 255, 255, .92)
+}
+
+.sound-fx-head small {
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, .72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis
+}
+
+.sound-fx-reset {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(255, 255, 255, .06);
+  color: rgba(255, 255, 255, .82);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer
+}
+
+.sound-fx-reset:hover {
+  color: #fff;
+  border-color: rgba(86, 224, 255, .34);
+  background: rgba(86, 224, 255, .10)
+}
+
+.sound-fx-option-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px
+}
+
+.sound-fx-option {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 7px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: rgba(255, 255, 255, .06);
+  color: rgba(255, 255, 255, .92);
+  font: inherit;
+  cursor: pointer;
+  transition: background .18s, border-color .18s, color .18s, transform .18s
+}
+
+.sound-fx-option:hover {
+  color: #fff;
+  border-color: rgba(255, 255, 255, .22);
+  background: rgba(255, 255, 255, .11);
+  transform: translateY(-1px)
+}
+
+.sound-fx-option.active {
+  color: #eaffff;
+  border-color: rgba(86, 224, 255, .55);
+  background: rgba(86, 224, 255, .16);
+  box-shadow: inset 0 0 0 1px rgba(86, 224, 255, .08)
+}
+
+.sound-fx-option b {
+  font-size: 11px;
+  font-weight: 760;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis
+}
+
+.sound-fx-option small {
+  font-size: 9px;
+  color: rgba(255, 255, 255, .72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis
+}
+
+.sound-fx-option.active small {
+  color: rgba(210, 247, 255, .86)
+}
+
+.sound-fx-intensity-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, .68)
+}
+
+.sound-fx-intensity-row.disabled {
+  opacity: .55
+}
+
+.sound-fx-intensity-row input {
+  width: 100%;
+  accent-color: rgba(86, 224, 255, .88)
+}
+
+.sound-fx-intensity-row span {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: rgba(205, 247, 255, .78)
+}
+
+.sound-fx-analysis {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, .10);
+  background: rgba(255, 255, 255, .06)
+}
+
+.sound-fx-analysis-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, .68)
+}
+
+.sound-fx-analysis-head strong {
+  font-size: 10px;
+  color: rgba(220, 250, 255, .94);
+  font-weight: 800
+}
+
+.sound-fx-meter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 10px
+}
+
+.sound-fx-meter {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, .66)
+}
+
+.sound-fx-meter i {
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .09);
+  overflow: hidden
+}
+
+.sound-fx-meter i b {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(86, 224, 255, .72), rgba(174, 255, 230, .95));
+  transition: width .25s ease
+}
+
+.sound-fx-analysis-note {
+  min-height: 24px;
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, .72)
+}
+
 #quality-btn.quality-pill {
   width: auto;
   min-width: 34px;
@@ -7136,7 +7395,8 @@ body.diy-mode #bottom-bar.stage-mode {
   }
 
   .volume-popover,
-  .quality-popover {
+  .quality-popover,
+  .sound-fx-popover {
     bottom: 42px
   }
 
@@ -7314,6 +7574,7 @@ body.diy-mode #controls {
 
   body.diy-mode .lyrics-toggle-btn,
   body.diy-mode #volume-control,
+  body.diy-mode #sound-fx-control,
   body.diy-mode .fullscreen-toggle-btn {
     display: none !important
   }
@@ -7437,6 +7698,7 @@ body.immersive-mode .lyrics-toggle-btn,
 body.immersive-mode #mini-queue-btn,
 body.immersive-mode #quality-control,
 body.immersive-mode #volume-control,
+body.immersive-mode #sound-fx-control,
 body.immersive-mode #controls-hide-btn,
 body.immersive-mode .control-divider,
 body.immersive-mode .fullscreen-toggle-btn {
@@ -15202,6 +15464,7 @@ body.empty-home-active #home-btn {
 .visual-guide-card,
 .volume-popover,
 .quality-popover,
+.sound-fx-popover,
 .control-source-switcher,
 .lyric-timing-popover,
 .mini-queue-popover,
@@ -15239,6 +15502,7 @@ html.control-glass-svg-ok .color-lab-pop,
 html.control-glass-svg-ok .visual-guide-card,
 html.control-glass-svg-ok .volume-popover,
 html.control-glass-svg-ok .quality-popover,
+html.control-glass-svg-ok .sound-fx-popover,
 html.control-glass-svg-ok .lyric-timing-popover,
 html.control-glass-svg-ok .mini-queue-popover,
 html.control-glass-svg-ok .home-hero,
@@ -16037,6 +16301,7 @@ html.control-glass-svg-ok .track-detail-modal,
 html.control-glass-svg-ok .visual-guide-card,
 html.control-glass-svg-ok .volume-popover,
 html.control-glass-svg-ok .quality-popover,
+html.control-glass-svg-ok .sound-fx-popover,
 html.control-glass-svg-ok .lyric-timing-popover,
 html.control-glass-svg-ok .mini-queue-popover,
 html.control-glass-svg-ok .pl-inline-detail {
@@ -18573,4 +18838,14 @@ body.desktop-shell.desktop-wallpaper-mode.diy-mode #bottom-bar.stage-mode {
   body.desktop-shell.desktop-wallpaper-mode.diy-mode #bottom-bar.stage-mode {
     width: calc(100vw - var(--desktop-safe-left) - var(--desktop-safe-right) - 24px);
   }
+}
+
+/* Give the sound-effect popover a reliable dark surface over bright backgrounds. */
+.sound-fx-popover,
+html.control-glass-svg-ok .sound-fx-popover {
+  background: linear-gradient(160deg, rgba(20, 22, 28, .97), rgba(8, 9, 13, .99)) !important;
+  border: 1px solid rgba(157, 184, 207, .28) !important;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .62), inset 0 1px 0 rgba(255, 255, 255, .11) !important;
+  backdrop-filter: blur(22px) saturate(1.16) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(1.16) !important;
 }

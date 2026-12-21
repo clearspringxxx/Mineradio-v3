@@ -150,6 +150,7 @@ function makeDwmSurfaceSpawn(records, commands, options = {}) {
             ok: true,
             dwm: true,
             active: true,
+            captureShell: false,
             surfaceWindowHandle: 6262,
           })}\n`);
         } else if (/^I\|[01]$/.test(command)) {
@@ -157,6 +158,12 @@ function makeDwmSurfaceSpawn(records, commands, options = {}) {
             ok: true,
             iconLayering: true,
             enabled: command === 'I|1',
+          })}\n`);
+        } else if (/^T\|[01]$/.test(command)) {
+          child.stdout.write(`${JSON.stringify({
+            ok: true,
+            captureShell: true,
+            visible: command === 'T|1',
           })}\n`);
         }
       }
@@ -280,6 +287,7 @@ async function main() {
   let captureSourceId = 'window:4242:0';
   let partialTitleOnlyPolls = 0;
   let exposeGlassCaptureSource = false;
+  let glassCaptureShellExposedWhenPolled = false;
   const runtime = new WallpaperEngineRuntime({
     platform: 'win32',
     arch: 'x64',
@@ -336,6 +344,8 @@ async function main() {
         }
         const sources = [{ id: captureSourceId, name: title }];
         if (exposeGlassCaptureSource) {
+          glassCaptureShellExposedWhenPolled = dwmSurfaceCommands
+            .some((entry) => entry.command === 'T|1');
           sources.push({ id: 'window:6262:0', name: 'Mineradio WE DWM Surface' });
         }
         return sources;
@@ -398,7 +408,8 @@ async function main() {
     'Mineradio Wallpaper spaced-path-test',
   ]);
   assert.strictEqual(spacedControlCalls.length, 1);
-  assert.strictEqual(spacedControlCalls[0].file, 'wallpaper64.exe');
+  assert.strictEqual(spacedControlCalls[0].file, 'C:\\Program Files\\Wallpaper Engine\\wallpaper64.exe');
+  assert.strictEqual(spacedControlCalls[0].options.argv0, '"C:\\Program Files\\Wallpaper Engine\\wallpaper64.exe"');
   assert.strictEqual(spacedControlCalls[0].options.cwd, 'C:\\Program Files\\Wallpaper Engine');
   assert(spacedControlCalls[0].args.includes('RAW~({"volume":0})~END'));
   assert(spacedControlCalls[0].args.includes('"Mineradio Wallpaper spaced-path-test"'));
@@ -504,8 +515,20 @@ async function main() {
     assert(dwmHelperSource.includes('command.StartsWith("I|", StringComparison.Ordinal)')
       && dwmHelperSource.includes('\\"iconLayering\\":true'),
       'the existing DWM helper must acknowledge hot desktop-icon layer switches');
-    assert(dwmHelperSource.indexOf('taskbar.DeleteTab(Handle)') > dwmHelperSource.indexOf('void ActivateThumbnail()'),
-      'the base HWND must remain a normal Shell capture target until WGC is primed');
+    assert(dwmHelperSource.includes('ShowInTaskbar = false'),
+      'the DWM helper must stay out of the taskbar and Alt+Tab by default');
+    assert(dwmHelperSource.includes('WS_EX_TOOLWINDOW')
+      && dwmHelperSource.includes('WS_EX_APPWINDOW'),
+      'the helper must explicitly toggle Shell capture visibility on the existing HWND');
+    assert(dwmHelperSource.includes('command.StartsWith("T|", StringComparison.Ordinal)')
+      && dwmHelperSource.includes('\\"captureShell\\":true'),
+      'the DWM helper must acknowledge temporary capture-shell visibility commands');
+    const activateThumbnailStart = dwmHelperSource.indexOf('void ActivateThumbnail()');
+    const activateThumbnailEnd = dwmHelperSource.indexOf('void FollowHost()', activateThumbnailStart);
+    assert(activateThumbnailStart >= 0 && activateThumbnailEnd > activateThumbnailStart
+      && dwmHelperSource.slice(activateThumbnailStart, activateThumbnailEnd)
+        .includes('SetCaptureShellVisible(false)'),
+      'the base HWND must return to a tool window as soon as the DWM thumbnail is active');
     assert(!/const double zoom|1\.105/.test(dwmHelperSource),
       'the native helper must stay 1:1; the saved SVG filter owns liquid displacement and chromatic dispersion');
     assert(!/GetCursorPos|ScreenToClient|SetCursorPos|SendInput|ShowCursor|SetSystemCursor|SetWindowsHookEx/.test(dwmHelperSource),
@@ -558,12 +581,23 @@ async function main() {
       timeoutMs: 300,
       pollIntervalMs: 20,
     });
+    assert.strictEqual(glassCaptureShellExposedWhenPolled, true,
+      'the helper must be a normal Shell capture target when desktopCapturer enumerates windows');
+    assert.strictEqual(runtime.getStatus().dwmSurfaceCaptureShellVisible, true,
+      'the temporary capture-shell visibility must stay set until the renderer captures the source');
     assert.deepStrictEqual(glassCaptureSource, {
       id: 'window:6262:0',
       name: 'Mineradio WE DWM Surface',
     });
     const activatedDwm = await runtime.activateDwmSurface(started.sessionId);
     assert.strictEqual(activatedDwm.dwmSurfaceActive, true);
+    assert.strictEqual(runtime.getStatus().dwmSurfaceCaptureShellVisible, false,
+      'DWM activation must leave the helper hidden from the taskbar and Alt+Tab');
+    assert.strictEqual(dwmSurfaceCommands.filter((entry) => entry.command === 'T|1').length, 1);
+    assert(dwmSurfaceCommands.filter((entry) => entry.command === 'T|0').length >= 1);
+    assert(dwmSurfaceCommands.findIndex((entry) => entry.command === 'T|1')
+      < dwmSurfaceCommands.findIndex((entry) => entry.command === 'T|0'),
+    'the helper must only be exposed for the WGC capture window');
     assert.strictEqual(dwmSurfaceCommands.filter((entry) => entry.command === 'D').length, 1,
       'the base DWM thumbnail must activate only after the sampler source was obtained');
     await assert.rejects(
@@ -655,7 +689,8 @@ async function main() {
     const muteCalls = transientControlCalls.filter((call) => call.args[1] === 'applyProperties');
     assert(muteCalls.length >= 3, 'startup, capture-ready, and delayed retries must all issue targeted mute controls');
     muteCalls.forEach((mute) => {
-      assert.strictEqual(mute.file, path.basename(executable));
+      assert.strictEqual(mute.file, executable);
+      assert.strictEqual(mute.options.argv0, executable);
       assert.strictEqual(mute.options.cwd, path.dirname(executable));
       assert.strictEqual(mute.args[mute.args.indexOf('-location') + 1].replace(/^\"|\"$/g, ''), locationTitle, 'every mute control must use the unique Mineradio location');
       assert.deepStrictEqual(JSON.parse(mute.args[mute.args.indexOf('-properties') + 1].slice(5, -5)), {
@@ -1604,7 +1639,8 @@ async function main() {
       const muteRetryPropertyCalls = muteRetryControls.filter((call) => call.args[1] === 'applyProperties');
       assert.strictEqual(muteRetryPropertyCalls.length, 2, 'the first CONTROL_FAILED must be retried once before startup succeeds');
       muteRetryPropertyCalls.forEach((call) => {
-        assert.strictEqual(call.file, path.basename(executable));
+        assert.strictEqual(call.file, executable);
+        assert.strictEqual(call.options.argv0, executable);
         assert.strictEqual(call.options.cwd, path.dirname(executable));
         assert.strictEqual(call.args[call.args.indexOf('-location') + 1].replace(/^"|"$/g, ''), muteRetryLocation, 'every retry must stay scoped to the same unique location');
         assert(!/\s-control\s+mute(?:\s|$)/.test(` ${call.args.join(' ')} `), 'a retry must never fall back to global mute');

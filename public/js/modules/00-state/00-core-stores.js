@@ -113,7 +113,8 @@ var LOGIN_COOKIE_EXPORT_STORE_KEY = 'mineradio-login-cookie-export-v1';
 var PLAYBACK_QUALITY_DEFAULTS = { netease: 'hires', qq: 'lossless', kugou: 'lossless', qishui: 'standard', spotify: 'standard' };
 var PLAYBACK_QUALITY_OPTIONS = {
   netease: [
-    { key: 'jymaster', title: '超清母带', sub: 'SVIP / 最高规格', svip: true },
+    { key: 'sky', title: '沉浸环绕声', sub: 'SVIP / 5.1', svip: true },
+    { key: 'jymaster', title: '超清母带', sub: 'SVIP / 高规格', svip: true },
     { key: 'hires', title: '高清臻音', sub: '默认 / 细节优先' },
     { key: 'lossless', title: '无损 SQ', sub: 'FLAC 优先' },
     { key: 'exhigh', title: '极高 HQ', sub: '320kbps' },

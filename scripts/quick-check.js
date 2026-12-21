@@ -283,6 +283,36 @@ function runQQVipEntitlementRegressionCheck() {
   process.stdout.write(result.stdout || '');
 }
 
+function runNeteaseQualityTiersRegressionCheck() {
+  logStep('Netease quality tiers regression');
+  const testFile = path.join(appRoot, 'tests', 'netease-quality-tiers.test.js');
+  const result = spawnSync(process.execPath, ['--test', testFile], {
+    cwd: appRoot,
+    encoding: 'utf8'
+  });
+  if (result.status !== 0) {
+    process.stdout.write(result.stdout || '');
+    process.stderr.write(result.stderr || '');
+    fail(`Netease quality tiers regression failed: ${rel(testFile)}`);
+  }
+  process.stdout.write(result.stdout || '');
+}
+
+function runSoundEffectsRegressionCheck() {
+  logStep('Local sound effects regression');
+  const testFile = path.join(appRoot, 'tests', 'sound-effects.test.js');
+  const result = spawnSync(process.execPath, ['--test', testFile], {
+    cwd: appRoot,
+    encoding: 'utf8'
+  });
+  if (result.status !== 0) {
+    process.stdout.write(result.stdout || '');
+    process.stderr.write(result.stderr || '');
+    fail(`local sound effects regression failed: ${rel(testFile)}`);
+  }
+  process.stdout.write(result.stdout || '');
+}
+
 function runLoginEasterEggGateRegressionCheck() {
   logStep('Login easter egg one-time gate and IME focus regression');
   const testFiles = [
@@ -522,6 +552,10 @@ function checkWallpaperEngineImportGuard() {
     || !/body\.wallpaper-engine-dwm-active #wallpaper-engine-layer/.test(cssText)) {
     fail('Wallpaper Engine layer must crossfade independently above the preserved original background');
   }
+  if (!/body\.desktop-shell #desktop-window-shell \{[^}]*border-radius: 34px;[^}]*clip-path: inset\(0 round 34px\)/.test(cssText)
+    || !/body\.desktop-shell #desktop-window-shell::before/.test(cssText)) {
+    fail('Desktop window must keep one rounded silhouette shared by the page and native WE scene');
+  }
   if (/setCustomBackgroundMedia\s*\(/.test(rendererText) || /fx\.backgroundMedia\s*=/.test(rendererText)) {
     fail('Wallpaper Engine import must never overwrite fx.backgroundMedia');
   }
@@ -576,7 +610,7 @@ function checkWallpaperEngineImportGuard() {
     || /parkActiveWindow|_startSessionPointerRelay/.test(captureReadyBlock)
     || !/captureMode:\s*'dwm-thumbnail'/.test(mainText + runtimeText)
     || !/if \(status && status\.active === true && status\.captureMode === 'dwm-thumbnail'\) return/.test(mainText)
-    || /\bSetParent\b|SetWindowLong|SW_HIDE|DwmSetWindowAttribute/.test(dwmSurfaceBlock)) {
+    || /\bSetParent\b|\bSetWindowLong(?!Ptr)\b|SW_HIDE|DwmSetWindowAttribute/.test(dwmSurfaceBlock)) {
     fail('Wallpaper Engine source must stay pixel-aligned behind a validated DWM live surface without capture parking or synthetic input');
   }
   if (!/analyzeSceneProperties/.test(libraryText) || !/getProjectDetails/.test(libraryText)
@@ -607,11 +641,30 @@ function checkWallpaperEngineImportGuard() {
     || /DwmQueryThumbnailSourceSize/.test(dwmSurfaceBlock)
     || /GlassRefractionSurface/.test(dwmSurfaceBlock)
     || /Mineradio WE Glass Refraction/.test(dwmSurfaceBlock)
-    || /DWM_TNP_RECTSOURCE/.test(dwmSurfaceBlock)
+    || !/DWM_TNP_RECTSOURCE/.test(dwmSurfaceBlock)
+    || !/properties\.rcDestination = new RECT \{\s*Left = 0,\s*Top = 0,\s*Right = width,\s*Bottom = height\s*\}/.test(dwmSurfaceBlock)
+    || !/properties\.rcSource = new RECT/.test(dwmSurfaceBlock)
+    || !/thumbnailPropsDirty = true;\s*followDirty = true;/.test(dwmSurfaceBlock)
+    || !/GetWindow\(surfaceInsertAfter, GW_HWNDNEXT\)/.test(dwmSurfaceBlock)
+    || !/GetLayeredWindowAttributes/.test(dwmSurfaceBlock)
+    || !/IsSourceLayeringHidden\(\)/.test(dwmSurfaceBlock)
+    || !/SetWindowPos\(hWnd, hostHWnd/.test(runtimeText)
+    || !/behindHost/.test(runtimeText)
+    || !/WM_SHOWWINDOW/.test(dwmSurfaceBlock)
+    || !/temporaryHostTopmost/.test(mainText)
+    || !/ApplyCornerRegion\(sourceWindow, cropX, cropY, cropWidth, cropHeight, radius\)/.test(dwmSurfaceBlock)
+    || /ApplyCornerRegion\(sourceWindow, cropX, cropY, width, height, radius\)/.test(dwmSurfaceBlock)
+    || !/ScheduleSourceRect\(hostRect\.Left \+ destinationLeft, hostRect\.Top \+ destinationTop,\s*destinationWidth, destinationHeight, radius, sourceLeft, sourceTop, width, height\)/.test(dwmSurfaceBlock)
     || /command\.StartsWith\("G\|"/.test(dwmSurfaceBlock)
     || /WS_EX_TRANSPARENT|WS_EX_NOACTIVATE/.test(dwmSurfaceBlock)
+    || !/ShowInTaskbar = false/.test(dwmSurfaceBlock)
+    || !/WS_EX_TOOLWINDOW/.test(dwmSurfaceBlock)
+    || !/WS_EX_APPWINDOW/.test(dwmSurfaceBlock)
+    || !/command\.StartsWith\("T\|"/.test(dwmSurfaceBlock)
     || /const double zoom|1\.105/.test(dwmSurfaceBlock)
-    || dwmSurfaceBlock.indexOf('taskbar.DeleteTab(Handle)') < dwmSurfaceBlock.indexOf('void ActivateThumbnail()')
+    || dwmSurfaceBlock.lastIndexOf('SetCaptureShellVisible(false)') < dwmSurfaceBlock.indexOf('void ActivateThumbnail()')
+    || !/setDwmSurfaceCaptureShell\(sessionId, false\)/.test(mainText)
+    || !/setDwmSurfaceCaptureShell\(runtimeStatus\.sessionId, false\)/.test(mainText)
     || !/session\.dwmGlassSurfaceWindowId = session\.dwmSurfaceWindowId/.test(runtimeText)
     || !/single-dwm-svg-sampler/.test(runtimeText)
     || !/updateGlassSurface/.test(runtimeText)
@@ -632,7 +685,7 @@ function checkWallpaperEngineImportGuard() {
     || !/kind === 'dwm'/.test(rendererText)) {
     fail('Wallpaper Engine DWM mode must feed a cursor-free 1:1 sampler through the existing SVG control-console glass');
   }
-  if (!/scheduleWallpaperEngineHostBoundsRestart/.test(mainText) || !/suspendWallpaperEngineForHiddenHost/.test(mainText) || !/resumeWallpaperEngineForVisibleHost/.test(mainText) || !/win\.on\('move'[\s\S]{0,220}scheduleWallpaperEngineHostBoundsRestart\(win, 'move'\)/.test(mainText) || !/win\.on\('resize'[\s\S]{0,220}scheduleWallpaperEngineHostBoundsRestart\(win, 'resize'\)/.test(mainText) || !/scheduleWallpaperEngineHostBoundsRestart\([\s\S]{0,180}display-metrics-changed/.test(mainText) || !/phase:\s*'prepare'/.test(mainText) || !/phase:\s*'restart'/.test(mainText) || !/mineradio-wallpaper-engine-host-bounds-changed/.test(mainText) || !/onWallpaperEngineHostBoundsChanged/.test(preloadText) || !/handleWallpaperEngineHostBoundsChange/.test(rendererText) || !/wallpaperEngineHostBoundsPreparing/.test(rendererText) || !/restartWallpaperEngineAfterHostBoundsChange/.test(rendererText) || !/status\.captureMode === 'dwm-thumbnail'\) return/.test(mainText) || !/followTimer\.Interval = 60/.test(dwmSurfaceBlock) || !/FollowHost\(\)/.test(dwmSurfaceBlock)) {
+  if (!/scheduleWallpaperEngineHostBoundsRestart/.test(mainText) || !/suspendWallpaperEngineForHiddenHost/.test(mainText) || !/resumeWallpaperEngineForVisibleHost/.test(mainText) || !/win\.on\('move'[\s\S]{0,220}scheduleWallpaperEngineHostBoundsRestart\(win, 'move'\)/.test(mainText) || !/win\.on\('resize'[\s\S]{0,220}scheduleWallpaperEngineHostBoundsRestart\(win, 'resize'\)/.test(mainText) || !/scheduleWallpaperEngineHostBoundsRestart\([\s\S]{0,180}display-metrics-changed/.test(mainText) || !/phase:\s*'prepare'/.test(mainText) || !/phase:\s*'restart'/.test(mainText) || !/mineradio-wallpaper-engine-host-bounds-changed/.test(mainText) || !/onWallpaperEngineHostBoundsChanged/.test(preloadText) || !/handleWallpaperEngineHostBoundsChange/.test(rendererText) || !/wallpaperEngineHostBoundsPreparing/.test(rendererText) || !/restartWallpaperEngineAfterHostBoundsChange/.test(rendererText) || !/status\.captureMode === 'dwm-thumbnail'\) return/.test(mainText) || !/followTimer\.Interval = 16/.test(dwmSurfaceBlock) || !/SetWinEventHook\(0x800B/.test(dwmSurfaceBlock) || !/FollowHost\(\)/.test(dwmSurfaceBlock)) {
     fail('Wallpaper Engine DWM surfaces must follow move/resize in place while the legacy capture fallback remains restart-safe');
   }
   const wallpaperHostRestartBlock = rendererText.slice(
@@ -5548,6 +5601,16 @@ function checkFxConsoleWorkspaceGuard() {
   if (!/home:\s*1[\s\S]*interface:\s*1[\s\S]*lyrics:\s*1[\s\S]*motion:\s*1[\s\S]*shelf:\s*1[\s\S]*system:\s*1/.test(panel)) fail('visual console tab allow-list is incomplete');
   if (!/\.fx-console-toolbar/.test(css) || !/\.fx-console-group/.test(css) || !/prefers-reduced-motion:reduce/.test(css)) fail('visual console layout or reduced-motion styles are missing');
   if (!/fxConsoleSearchHitDelayTimer/.test(workspace) || !/outline-offset:\s*-2px/.test(css) || !/\.bg-media-actions,[\s\S]{0,160}\.wallpaper-engine-actions/.test(css)) fail('visual console search highlight or background media responsive layout is missing');
+  const fxBindings = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '07-fx', '07-bindings-shelf-immersive.js'), 'utf8');
+  const peekPanels = fs.readFileSync(path.join(appRoot, 'public', 'js', 'modules', '10-shell', '02-peek-panels-upload.js'), 'utf8');
+  if (!/id="fx-fab"[^>]*type="button"[^>]*aria-pressed="false"/.test(html)
+    || !/fxFabBtn\.addEventListener\('click'/.test(fxBindings)
+    || !/if \(key === 'fx' && fxPanelPinned\) return;/.test(peekPanels)
+    || !/if \(!fxPanelHoverSuppressed\) setPeek\(fp, true, 'fx'\)/.test(peekPanels)
+    || !/function closeFxPanelByToggle\(\)/.test(fxBindings)
+    || !/fxPanelHoverSuppressed = true/.test(fxBindings)) {
+    fail('visual console round button must toggle pinned open/closed without hover-reopening while the pointer stays on it');
+  }
   const clarityButtonsReady = ['1', '2', '3', '4'].every(value => html.includes(`data-lyric-texture-clarity="${value}"`));
   const clarityLabelsReady = ['1×', '2×', '3×', '4×', '标清', '高清', '超清', '极致'].every(label => html.includes(label));
   const packagedDefaultsUseRuntimeDefaults = /PACKAGED_DEFAULT_FX_SNAPSHOT\s*=\s*Object\.freeze\(Object\.assign\(\{[\s\S]{0,180}visualPresetSchema:\s*VISUAL_PRESET_SCHEMA[\s\S]{0,120}\},\s*fxDefaults\)\)/.test(packagedDefaults);
@@ -5640,6 +5703,8 @@ async function main() {
   runCuratedVisualPresetsRegressionCheck();
   runVisualClarityAndPortraitFullscreenRegressionCheck();
   runQQVipEntitlementRegressionCheck();
+  runNeteaseQualityTiersRegressionCheck();
+  runSoundEffectsRegressionCheck();
   runLoginEasterEggGateRegressionCheck();
   runQishuiProviderDistributionRegressionCheck();
   runProviderRemovalDiyCinemaRegressionCheck();

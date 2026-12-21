@@ -1,3 +1,6 @@
+ManifestDPIAware true
+ManifestDPIAwareness PerMonitorV2
+
 !ifndef MUI_BGCOLOR
   !define MUI_BGCOLOR "FFFFFF"
 !endif
@@ -37,6 +40,8 @@
 !include nsDialogs.nsh
 !include WinMessages.nsh
 
+SetFont "Microsoft YaHei UI" 9
+
 !ifndef MINERADIO_INSTALL_DIR_NAME
   !define MINERADIO_INSTALL_DIR_NAME "Mineradio"
 !endif
@@ -65,6 +70,7 @@
   Var MineradioTitleFont
   Var MineradioBodyFont
   Var MineradioSmallFont
+  Var MineradioCommonFont
   Var MineradioDirectoryPage
   Var MineradioDirectoryInput
 !endif
@@ -118,8 +124,114 @@
     !define MUI_FINISHPAGE_RUN
     !define MUI_FINISHPAGE_RUN_FUNCTION "MineradioFinishStartApp"
   !endif
-  !define MUI_PAGE_CUSTOMFUNCTION_SHOW MineradioTintCommonControls
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW MineradioFinishShow
   !insertmacro MUI_PAGE_FINISH
+
+  Function MineradioFinishReplaceSidebar
+    StrCpy $R0 $mui.FinishPage.Image
+    System::Call 'user32::GetClientRect(pR0, @r1)'
+    System::Call '*$1(i, i, i.r2, i.r3)'
+    StrCpy $R2 $2
+    StrCpy $R3 $3
+
+    StrCpy $R7 0
+    ${If} $R2 >= 177
+      StrCpy $R7 1
+    ${EndIf}
+    ${If} $R2 >= 216
+      StrCpy $R7 2
+    ${EndIf}
+    ${If} $R2 >= 255
+      StrCpy $R7 3
+    ${EndIf}
+    ${If} $R2 >= 294
+      StrCpy $R7 4
+    ${EndIf}
+    ${If} $R2 >= 334
+      StrCpy $R7 5
+    ${EndIf}
+    ${If} $R2 >= 373
+      StrCpy $R7 6
+    ${EndIf}
+    ${If} $R2 >= 432
+      StrCpy $R7 7
+    ${EndIf}
+
+    InitPluginsDir
+    StrCpy $R6 "$PLUGINSDIR\mineradio-finish-sidebar.bmp"
+    ${If} $R7 == 0
+      File "/oname=$PLUGINSDIR\mineradio-finish-sidebar.bmp" "${BUILD_RESOURCES_DIR}\installer-finish\installerSidebar100.bmp"
+      StrCpy $R4 157
+      StrCpy $R5 309
+    ${ElseIf} $R7 == 1
+      File "/oname=$PLUGINSDIR\mineradio-finish-sidebar.bmp" "${BUILD_RESOURCES_DIR}\installer-finish\installerSidebar125.bmp"
+      StrCpy $R4 196
+      StrCpy $R5 386
+    ${ElseIf} $R7 == 2
+      File "/oname=$PLUGINSDIR\mineradio-finish-sidebar.bmp" "${BUILD_RESOURCES_DIR}\installer-finish\installerSidebar150.bmp"
+      StrCpy $R4 235
+      StrCpy $R5 463
+    ${ElseIf} $R7 == 3
+      File "/oname=$PLUGINSDIR\mineradio-finish-sidebar.bmp" "${BUILD_RESOURCES_DIR}\installer-finish\installerSidebar175.bmp"
+      StrCpy $R4 274
+      StrCpy $R5 540
+    ${ElseIf} $R7 == 4
+      File "/oname=$PLUGINSDIR\mineradio-finish-sidebar.bmp" "${BUILD_RESOURCES_DIR}\installer-finish\installerSidebar200.bmp"
+      StrCpy $R4 314
+      StrCpy $R5 618
+    ${ElseIf} $R7 == 5
+      File "/oname=$PLUGINSDIR\mineradio-finish-sidebar.bmp" "${BUILD_RESOURCES_DIR}\installer-finish\installerSidebar225.bmp"
+      StrCpy $R4 353
+      StrCpy $R5 695
+    ${ElseIf} $R7 == 6
+      File "/oname=$PLUGINSDIR\mineradio-finish-sidebar.bmp" "${BUILD_RESOURCES_DIR}\installer-finish\installerSidebar250.bmp"
+      StrCpy $R4 392
+      StrCpy $R5 772
+    ${Else}
+      File "/oname=$PLUGINSDIR\mineradio-finish-sidebar.bmp" "${BUILD_RESOURCES_DIR}\installer-finish\installerSidebar300.bmp"
+      StrCpy $R4 470
+      StrCpy $R5 926
+    ${EndIf}
+
+    StrCpy $R1 $R2
+    StrCpy $R8 $R3
+    ${If} $R2 == $R4
+    ${AndIf} $R3 == $R5
+      StrCpy $R1 0
+      StrCpy $R8 0
+    ${EndIf}
+
+    System::Call 'user32::LoadImage(p0, tR6, i0, iR1, iR8, i0x10) p.r4'
+    ${If} $4 P<> 0
+      StrCpy $R9 $4
+      System::Call 'user32::SendMessageW(pR0, i${STM_SETIMAGE}, i${IMAGE_BITMAP}, pR9) p.r5'
+      ${If} $5 P<> 0
+        System::Call 'gdi32::DeleteObject(p$5)'
+      ${EndIf}
+      StrCpy $mui.FinishPage.Image.Bitmap $R9
+    ${EndIf}
+  FunctionEnd
+
+  Function MineradioFinishShow
+    Call MineradioTintCommonControls
+    Call MineradioFinishReplaceSidebar
+
+    SetCtlColors $mui.FinishPage "111217" "FFFFFF"
+    CreateFont $MineradioTitleFont "Microsoft YaHei UI" 12 700
+    SendMessage $mui.FinishPage.Title ${WM_SETFONT} $MineradioTitleFont 1
+    SetCtlColors $mui.FinishPage.Title "111217" "FFFFFF"
+
+    CreateFont $MineradioBodyFont "Microsoft YaHei UI" 10 400
+    SendMessage $mui.FinishPage.Text ${WM_SETFONT} $MineradioBodyFont 1
+    SetCtlColors $mui.FinishPage.Text "4B5563" "FFFFFF"
+
+    !ifndef HIDE_RUN_AFTER_FINISH
+      CreateFont $MineradioSmallFont "Microsoft YaHei UI" 9 400
+      SendMessage $mui.FinishPage.Run ${WM_SETFONT} $MineradioSmallFont 1
+      SetCtlColors $mui.FinishPage.Run "111217" "FFFFFF"
+      System::Call 'UXTHEME::SetWindowTheme(p$mui.FinishPage.Run,w" ",w" ")'
+    !endif
+  FunctionEnd
 !macroend
 
 !ifndef BUILD_UNINSTALLER
@@ -131,18 +243,22 @@ FunctionEnd
 
 Function MineradioTintCommonControls
   SetCtlColors $HWNDPARENT "111217" "FFFFFF"
+  CreateFont $MineradioCommonFont "Microsoft YaHei UI" 9 400
 
   GetDlgItem $0 $HWNDPARENT 1
   ${If} $0 <> 0
     SetCtlColors $0 "111217" "FFFFFF"
+    SendMessage $0 ${WM_SETFONT} $MineradioCommonFont 1
   ${EndIf}
   GetDlgItem $0 $HWNDPARENT 2
   ${If} $0 <> 0
     SetCtlColors $0 "111217" "FFFFFF"
+    SendMessage $0 ${WM_SETFONT} $MineradioCommonFont 1
   ${EndIf}
   GetDlgItem $0 $HWNDPARENT 3
   ${If} $0 <> 0
     SetCtlColors $0 "111217" "FFFFFF"
+    SendMessage $0 ${WM_SETFONT} $MineradioCommonFont 1
   ${EndIf}
 
   GetDlgItem $0 $HWNDPARENT 1028
@@ -152,6 +268,7 @@ Function MineradioTintCommonControls
   GetDlgItem $0 $HWNDPARENT 1256
   ${If} $0 <> 0
     SetCtlColors $0 "4B5263" "FFFFFF"
+    SendMessage $0 ${WM_SETFONT} $MineradioCommonFont 1
   ${EndIf}
   GetDlgItem $0 $HWNDPARENT 1034
   ${If} $0 <> 0
@@ -248,142 +365,26 @@ Function MineradioUsePreferredInstallDir
     Call MineradioUseRegisteredInstallDir
     Pop $R2
     ${If} $R2 != "1"
-      Call MineradioUseFirstAvailableInstallDir
+      Call MineradioUseDefaultInstallDir
     ${EndIf}
+  ${EndIf}
+  ${If} $INSTDIR == ""
+    Call MineradioUseDefaultInstallDir
   ${EndIf}
   Push "$INSTDIR"
   Call MineradioNormalizeInstallDir
   Pop $INSTDIR
+  StrLen $0 "$INSTDIR"
+  ${If} $0 == 0
+    Call MineradioUseDefaultInstallDir
+  ${EndIf}
 FunctionEnd
 
-Function MineradioUseFirstAvailableInstallDir
-  IfFileExists "D:\*.*" driveD 0
-  IfFileExists "E:\*.*" driveE 0
-  IfFileExists "F:\*.*" driveF 0
-  IfFileExists "G:\*.*" driveG 0
-  IfFileExists "H:\*.*" driveH 0
-  IfFileExists "I:\*.*" driveI 0
-  IfFileExists "J:\*.*" driveJ 0
-  IfFileExists "K:\*.*" driveK 0
-  IfFileExists "L:\*.*" driveL 0
-  IfFileExists "M:\*.*" driveM 0
-  IfFileExists "N:\*.*" driveN 0
-  IfFileExists "O:\*.*" driveO 0
-  IfFileExists "P:\*.*" driveP 0
-  IfFileExists "Q:\*.*" driveQ 0
-  IfFileExists "R:\*.*" driveR 0
-  IfFileExists "S:\*.*" driveS 0
-  IfFileExists "T:\*.*" driveT 0
-  IfFileExists "U:\*.*" driveU 0
-  IfFileExists "V:\*.*" driveV 0
-  IfFileExists "W:\*.*" driveW 0
-  IfFileExists "X:\*.*" driveX 0
-  IfFileExists "Y:\*.*" driveY 0
-  IfFileExists "Z:\*.*" driveZ 0
-  StrCpy $INSTDIR "C:\${MINERADIO_INSTALL_DIR_NAME}"
-  Return
-
-  driveD:
-    StrCpy $INSTDIR "D:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveE:
-    StrCpy $INSTDIR "E:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveF:
-    StrCpy $INSTDIR "F:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveG:
-    StrCpy $INSTDIR "G:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveH:
-    StrCpy $INSTDIR "H:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveI:
-    StrCpy $INSTDIR "I:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveJ:
-    StrCpy $INSTDIR "J:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveK:
-    StrCpy $INSTDIR "K:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveL:
-    StrCpy $INSTDIR "L:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveM:
-    StrCpy $INSTDIR "M:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveN:
-    StrCpy $INSTDIR "N:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveO:
-    StrCpy $INSTDIR "O:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveP:
-    StrCpy $INSTDIR "P:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveQ:
-    StrCpy $INSTDIR "Q:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveR:
-    StrCpy $INSTDIR "R:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveS:
-    StrCpy $INSTDIR "S:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveT:
-    StrCpy $INSTDIR "T:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveU:
-    StrCpy $INSTDIR "U:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveV:
-    StrCpy $INSTDIR "V:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveW:
-    StrCpy $INSTDIR "W:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveX:
-    StrCpy $INSTDIR "X:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveY:
-    StrCpy $INSTDIR "Y:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-  driveZ:
-    StrCpy $INSTDIR "Z:\${MINERADIO_INSTALL_DIR_NAME}"
-    Return
-FunctionEnd
-
-Function MineradioHasPreferredInstallDrive
-  IfFileExists "D:\*.*" hasPreferred 0
-  IfFileExists "E:\*.*" hasPreferred 0
-  IfFileExists "F:\*.*" hasPreferred 0
-  IfFileExists "G:\*.*" hasPreferred 0
-  IfFileExists "H:\*.*" hasPreferred 0
-  IfFileExists "I:\*.*" hasPreferred 0
-  IfFileExists "J:\*.*" hasPreferred 0
-  IfFileExists "K:\*.*" hasPreferred 0
-  IfFileExists "L:\*.*" hasPreferred 0
-  IfFileExists "M:\*.*" hasPreferred 0
-  IfFileExists "N:\*.*" hasPreferred 0
-  IfFileExists "O:\*.*" hasPreferred 0
-  IfFileExists "P:\*.*" hasPreferred 0
-  IfFileExists "Q:\*.*" hasPreferred 0
-  IfFileExists "R:\*.*" hasPreferred 0
-  IfFileExists "S:\*.*" hasPreferred 0
-  IfFileExists "T:\*.*" hasPreferred 0
-  IfFileExists "U:\*.*" hasPreferred 0
-  IfFileExists "V:\*.*" hasPreferred 0
-  IfFileExists "W:\*.*" hasPreferred 0
-  IfFileExists "X:\*.*" hasPreferred 0
-  IfFileExists "Y:\*.*" hasPreferred 0
-  IfFileExists "Z:\*.*" hasPreferred 0
-  Push "0"
-  Return
-
-  hasPreferred:
-    Push "1"
-    Return
+Function MineradioUseDefaultInstallDir
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${MINERADIO_INSTALL_DIR_NAME}"
+  ${If} $LOCALAPPDATA == ""
+    StrCpy $INSTDIR "$PROFILE\AppData\Local\Programs\${MINERADIO_INSTALL_DIR_NAME}"
+  ${EndIf}
 FunctionEnd
 
 Function MineradioNormalizeInstallDir
@@ -754,22 +755,6 @@ Function MineradioValidateInstallDir
   Call MineradioExistingInstallPathCanBeAdopted
   Pop $4
 
-  StrCpy $0 "$INSTDIR" 1 0
-  StrCpy $1 "$INSTDIR" 1 1
-  ${If} $1 == ":"
-    ${If} $0 == "C"
-    ${OrIf} $0 == "c"
-      Call MineradioHasPreferredInstallDrive
-      Pop $2
-      ${If} $2 == "1"
-      ${AndIf} $3 != "1"
-      ${AndIf} $4 != "1"
-        MessageBox MB_ICONSTOP|MB_OK "检测到这台电脑还有 D-Z 盘，Mineradio 不安装到 C 盘。请改选 D 盘或其它非 C 盘的 Mineradio 文件夹。$\r$\n$\r$\n如果电脑只有 C 盘，安装器会自动放行 C:\Mineradio。"
-        Abort
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-
   StrLen $0 "$INSTDIR"
   StrLen $2 "${MINERADIO_INSTALL_DIR_NAME}"
   IntOp $2 $2 + 1
@@ -819,42 +804,51 @@ Function MineradioWelcomeShow
     Abort
   ${EndIf}
 
-  SetCtlColors $MineradioWelcomePage "111217" "FFFFFF"
-  CreateFont $MineradioHeroFont "Microsoft YaHei UI" 24 700
-  CreateFont $MineradioTitleFont "Microsoft YaHei UI" 11 700
-  CreateFont $MineradioBodyFont "Microsoft YaHei UI" 9 400
-  CreateFont $MineradioSmallFont "Microsoft YaHei UI" 8 400
+  SetCtlColors $MineradioWelcomePage "111827" "FFFFFF"
+  !ifdef MINERADIO_INTERNAL_BETA
+    CreateFont $MineradioHeroFont "Microsoft YaHei UI" 20 700
+  !else
+    CreateFont $MineradioHeroFont "Microsoft YaHei UI" 22 700
+  !endif
+  CreateFont $MineradioTitleFont "Microsoft YaHei UI" 10 700
+  CreateFont $MineradioBodyFont "Microsoft YaHei UI" 10 400
+  CreateFont $MineradioSmallFont "Microsoft YaHei UI" 9 400
 
-  ${NSD_CreateLabel} 22u 20u 120u 10u "${MINERADIO_INSTALL_BRAND}"
-  Pop $0
-  SendMessage $0 ${WM_SETFONT} $MineradioSmallFont 1
-  SetCtlColors $0 "3257F7" "FFFFFF"
-
-  ${NSD_CreateLabel} 22u 42u 226u 30u "${MINERADIO_INSTALL_TITLE}"
-  Pop $0
-  SendMessage $0 ${WM_SETFONT} $MineradioHeroFont 1
-  SetCtlColors $0 "111217" "FFFFFF"
-
-  ${NSD_CreateLabel} 22u 78u 36u 2u ""
-  Pop $0
-  SetCtlColors $0 "" "3257F7"
-
-  ${NSD_CreateLabel} 22u 96u 238u 24u "为这台电脑安装 ${PRODUCT_NAME}。默认安装到 D:\${MINERADIO_INSTALL_DIR_NAME}，下一步可以自由选择其它位置。"
-  Pop $0
-  SendMessage $0 ${WM_SETFONT} $MineradioBodyFont 1
-  SetCtlColors $0 "4B5263" "FFFFFF"
-
-  ${NSD_CreateLabel} 22u 130u 238u 12u "默认位置：$INSTDIR"
+  ${NSD_CreateLabel} 22u 14u 256u 12u "${MINERADIO_INSTALL_BRAND}  ·  v${VERSION}"
   Pop $0
   SendMessage $0 ${WM_SETFONT} $MineradioTitleFont 1
   SetCtlColors $0 "3257F7" "FFFFFF"
 
+  ${NSD_CreateLabel} 22u 30u 256u 34u "${MINERADIO_INSTALL_TITLE}"
+  Pop $0
+  SendMessage $0 ${WM_SETFONT} $MineradioHeroFont 1
+  SetCtlColors $0 "111827" "FFFFFF"
+
+  ${NSD_CreateLabel} 22u 65u 44u 2u ""
+  Pop $0
+  SetCtlColors $0 "" "3257F7"
+
   !ifdef MINERADIO_INTERNAL_BETA
-    ${NSD_CreateLabel} 22u 150u 238u 28u "${MINERADIO_INSTALL_NOTICE}"
+    ${NSD_CreateLabel} 22u 75u 256u 28u "${MINERADIO_INSTALL_NOTICE}"
     Pop $0
     SendMessage $0 ${WM_SETFONT} $MineradioSmallFont 1
     SetCtlColors $0 "B42318" "FFFFFF"
+  !else
+    ${NSD_CreateLabel} 22u 75u 256u 28u "为当前用户安装 ${PRODUCT_NAME}，无需管理员权限。$\r$\n下一步可选择其它磁盘或文件夹。"
+    Pop $0
+    SendMessage $0 ${WM_SETFONT} $MineradioBodyFont 1
+    SetCtlColors $0 "374151" "FFFFFF"
   !endif
+
+  ${NSD_CreateLabel} 22u 111u 256u 12u "默认安装位置"
+  Pop $0
+  SendMessage $0 ${WM_SETFONT} $MineradioTitleFont 1
+  SetCtlColors $0 "3257F7" "FFFFFF"
+
+  ${NSD_CreateLabel} 22u 123u 256u 30u "$INSTDIR"
+  Pop $0
+  SendMessage $0 ${WM_SETFONT} $MineradioBodyFont 1
+  SetCtlColors $0 "111827" "FFFFFF"
 
   nsDialogs::Show
 FunctionEnd
@@ -881,40 +875,40 @@ Function MineradioDirectoryShow
     Abort
   ${EndIf}
 
-  SetCtlColors $MineradioDirectoryPage "111217" "FFFFFF"
+  SetCtlColors $MineradioDirectoryPage "111827" "FFFFFF"
   CreateFont $MineradioTitleFont "Microsoft YaHei UI" 15 700
-  CreateFont $MineradioBodyFont "Microsoft YaHei UI" 9 400
-  CreateFont $MineradioSmallFont "Microsoft YaHei UI" 8 500
+  CreateFont $MineradioBodyFont "Microsoft YaHei UI" 10 400
+  CreateFont $MineradioSmallFont "Microsoft YaHei UI" 9 400
 
-  ${NSD_CreateLabel} 22u 12u 238u 20u "选择安装位置"
+  ${NSD_CreateLabel} 22u 10u 256u 22u "选择安装位置"
   Pop $0
   SendMessage $0 ${WM_SETFONT} $MineradioTitleFont 1
-  SetCtlColors $0 "111217" "FFFFFF"
+  SetCtlColors $0 "111827" "FFFFFF"
 
-  ${NSD_CreateLabel} 22u 40u 238u 24u "你可以使用默认路径，也可以选择其它磁盘或文件夹。安装器会自动创建缺失的目录。"
+  ${NSD_CreateLabel} 22u 38u 256u 26u "可使用默认路径，也可选择其它磁盘或文件夹。$\r$\n安装器会自动创建缺失的目录。"
   Pop $0
   SendMessage $0 ${WM_SETFONT} $MineradioBodyFont 1
-  SetCtlColors $0 "4B5263" "FFFFFF"
+  SetCtlColors $0 "374151" "FFFFFF"
 
-  ${NSD_CreateLabel} 22u 76u 238u 10u "安装目录"
+  ${NSD_CreateLabel} 22u 72u 256u 12u "安装目录"
   Pop $0
   SendMessage $0 ${WM_SETFONT} $MineradioSmallFont 1
   SetCtlColors $0 "3257F7" "FFFFFF"
 
-  ${NSD_CreateText} 22u 94u 178u 15u "$INSTDIR"
+  ${NSD_CreateText} 22u 88u 176u 20u "$INSTDIR"
   Pop $MineradioDirectoryInput
   SendMessage $MineradioDirectoryInput ${WM_SETFONT} $MineradioBodyFont 1
-  SetCtlColors $MineradioDirectoryInput "111217" "FFFFFF"
+  SetCtlColors $MineradioDirectoryInput "111827" "FFFFFF"
 
-  ${NSD_CreateBrowseButton} 210u 93u 50u 17u "浏览..."
+  ${NSD_CreateBrowseButton} 204u 88u 52u 20u "浏览..."
   Pop $0
   SendMessage $0 ${WM_SETFONT} $MineradioSmallFont 1
   ${NSD_OnClick} $0 MineradioDirectoryBrowse
 
-  ${NSD_CreateLabel} 22u 122u 238u 12u "默认推荐：D:\${MINERADIO_INSTALL_DIR_NAME}；选盘符会自动建文件夹。"
+  ${NSD_CreateLabel} 22u 116u 256u 26u "${PRODUCT_NAME} v${VERSION} · 全新安装默认使用当前用户的 Programs 目录。"
   Pop $0
   SendMessage $0 ${WM_SETFONT} $MineradioSmallFont 1
-  SetCtlColors $0 "6B7280" "FFFFFF"
+  SetCtlColors $0 "4B5563" "FFFFFF"
 
   nsDialogs::Show
 FunctionEnd
