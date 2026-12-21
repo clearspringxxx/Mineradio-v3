@@ -6997,9 +6997,13 @@ body:not(.controls-visible) .lyric-timing-control::before,
   transform: none !important
 }
 
-.quality-option.locked:not(.cap-locked) small::after {
+.quality-option.locked:not(.cap-locked):not(.song-unsupported) small::after {
   content: ' · 需网易云SVIP';
   color: rgba(244, 210, 138, .88)
+}
+
+.quality-option.song-unsupported small {
+  color: rgba(255, 255, 255, .32)
 }
 
 .quality-option.cap-locked small::after {

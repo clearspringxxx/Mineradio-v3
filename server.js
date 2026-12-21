@@ -1222,6 +1222,11 @@ const NETEASE_QUALITY_CANDIDATES = [
   { level: 'exhigh',   br: 999000,  label: '极高' },
   { level: 'standard', br: 128000,  label: '标准' },
 ];
+const NETEASE_QUALITY_AVAILABILITY_TTL_MS = 6 * 60 * 60 * 1000;
+const NETEASE_QUALITY_AVAILABILITY_PARTIAL_TTL_MS = 60 * 1000;
+const NETEASE_QUALITY_AVAILABILITY_MAX_ENTRIES = 600;
+const neteaseQualityAvailabilityCache = new Map();
+const neteaseQualityAvailabilityInflight = new Map();
 const NETEASE_DIRECT_RESOLVE_BUDGET_MS = 4800;
 const NETEASE_SOURCE_MATCH_TOTAL_BUDGET_MS = 8000;
 const NETEASE_SOURCE_MATCH_LOOKUP_BUDGET_MS = 4800;
@@ -1249,6 +1254,12 @@ function qualityCandidatesFrom(target, candidates) {
   if (start < 0) start = 0;
   return candidates.slice(start);
 }
+function neteaseQualityCandidatesForTarget(target, svipReady) {
+  const requested = normalizeQualityPreference(target);
+  const candidate = NETEASE_QUALITY_CANDIDATES.find(item => item.level === requested);
+  if (!candidate || (candidate.svip && !svipReady)) return [];
+  return [candidate];
+}
 function neteaseResolvedQualityLevel(requestedLevel, data) {
   const actual = String(data && data.level || '').trim().toLowerCase();
   if (actual === 'jyeffect') return actual;
@@ -1262,6 +1273,117 @@ function neteaseQualityLabelForLevel(level) {
 }
 function hasNeteaseSvip(loginInfo) {
   return !!(loginInfo && loginInfo.loggedIn && (loginInfo.vipLevel === 'svip' || loginInfo.isSvip));
+}
+function neteaseQualityAvailabilityCacheKey(id, loginInfo) {
+  const user = loginInfo && loginInfo.loggedIn
+    ? String(loginInfo.userId || loginInfo.uin || loginInfo.nickname || '')
+    : 'guest';
+  const tier = loginInfo && loginInfo.loggedIn
+    ? String(loginInfo.vipLevel || (loginInfo.isSvip ? 'svip' : (loginInfo.isVip ? 'vip' : 'login')))
+    : 'guest';
+  return String(id || '').trim() + '|' + user + '|' + tier;
+}
+function pruneNeteaseQualityAvailabilityCache() {
+  while (neteaseQualityAvailabilityCache.size > NETEASE_QUALITY_AVAILABILITY_MAX_ENTRIES) {
+    const oldestKey = neteaseQualityAvailabilityCache.keys().next().value;
+    if (oldestKey == null) break;
+    neteaseQualityAvailabilityCache.delete(oldestKey);
+  }
+}
+function getCachedNeteaseSongQualityAvailability(id, loginInfo) {
+  const key = neteaseQualityAvailabilityCacheKey(id, loginInfo);
+  const entry = neteaseQualityAvailabilityCache.get(key);
+  if (!entry) return null;
+  if (Date.now() >= Number(entry.expiresAt || 0)) {
+    neteaseQualityAvailabilityCache.delete(key);
+    return null;
+  }
+  neteaseQualityAvailabilityCache.delete(key);
+  neteaseQualityAvailabilityCache.set(key, entry);
+  return entry;
+}
+function neteaseQualityProbeResult(level, result) {
+  const data = result && result.body && Array.isArray(result.body.data) ? result.body.data[0] : null;
+  if (!data) return { available: false };
+  const actual = String(data.level || '').trim().toLowerCase();
+  const code = Number(data.code);
+  const okCode = !Number.isFinite(code) || code === 200;
+  const available = !!(
+    okCode
+    && data.url
+    && !data.freeTrialInfo
+    && actual === String(level || '').trim().toLowerCase()
+  );
+  return {
+    available,
+    actual,
+    url: data.url || '',
+    br: Number(data.br) || 0,
+    trial: !!data.freeTrialInfo,
+  };
+}
+async function fetchNeteaseSongQualityAvailability(id, loginInfo) {
+  id = String(id || '').trim();
+  if (!id) return null;
+  const cached = getCachedNeteaseSongQualityAvailability(id, loginInfo);
+  if (cached) return cached;
+  const key = neteaseQualityAvailabilityCacheKey(id, loginInfo);
+  if (neteaseQualityAvailabilityInflight.has(key)) return neteaseQualityAvailabilityInflight.get(key);
+  const svipReady = hasNeteaseSvip(loginInfo);
+  const probeLevels = NETEASE_QUALITY_CANDIDATES
+    .filter(item => !item.svip || svipReady)
+    .map(item => item.level);
+  const pending = (async () => {
+    const probes = await Promise.all(probeLevels.map(async level => {
+      try {
+        const result = await promiseWithTimeout(
+          song_url_v1({ id, level, crypto: 'weapi', cookie: userCookie }),
+          2600,
+          'NETEASE_QUALITY_PROBE_TIMEOUT'
+        );
+        const parsed = neteaseQualityProbeResult(level, result);
+        return {
+          level,
+          ok: true,
+          available: parsed.available,
+          url: parsed.url || '',
+          br: parsed.br || 0,
+        };
+      } catch (err) {
+        return { level, ok: false, available: false, error: err && (err.code || err.message) || 'probe_failed' };
+      }
+    }));
+    if (!probes.some(item => item.ok)) return null;
+    const levels = NETEASE_QUALITY_CANDIDATES
+      .map(item => item.level)
+      .filter(level => probes.some(item => item.level === level && item.available));
+    const unknown = NETEASE_QUALITY_CANDIDATES
+      .map(item => item.level)
+      .filter(level => probes.some(item => item.level === level && !item.ok));
+    const checkedAt = Date.now();
+    const media = {};
+    probes.forEach(item => {
+      if (item.ok && item.available && item.url) {
+        media[item.level] = { url: item.url, br: item.br || 0, at: checkedAt };
+      }
+    });
+    const entry = {
+      id,
+      levels,
+      unknown,
+      complete: unknown.length === 0,
+      checkedAt,
+      expiresAt: checkedAt + (unknown.length ? NETEASE_QUALITY_AVAILABILITY_PARTIAL_TTL_MS : NETEASE_QUALITY_AVAILABILITY_TTL_MS),
+      media,
+    };
+    neteaseQualityAvailabilityCache.set(key, entry);
+    pruneNeteaseQualityAvailabilityCache();
+    return entry;
+  })().finally(() => {
+    neteaseQualityAvailabilityInflight.delete(key);
+  });
+  neteaseQualityAvailabilityInflight.set(key, pending);
+  return pending;
 }
 function mapArtists(raw) {
   return (raw || [])
@@ -4060,36 +4182,81 @@ async function resolveNeteaseDirectSongUrl(id, loginInfo, qualityPreference) {
   const resolveDeadline = Date.now() + NETEASE_DIRECT_RESOLVE_BUDGET_MS;
   const requestedQuality = normalizeQualityPreference(qualityPreference);
   const svipReady = hasNeteaseSvip(loginInfo);
-  const qualities = qualityCandidatesFrom(requestedQuality, NETEASE_QUALITY_CANDIDATES)
-    .filter(q => !q.svip || svipReady);
+  const qualities = neteaseQualityCandidatesForTarget(requestedQuality, svipReady);
+  if (!qualities.length) {
+    const qualityLabel = neteaseQualityLabelForLevel(requestedQuality) || requestedQuality;
+    const restriction = playbackRestriction('netease', 'vip_required', qualityLabel + '需要网易云 SVIP', 'upgrade', { requestedQuality });
+    return {
+      provider: 'netease',
+      source: 'netease',
+      url: null,
+      trial: false,
+      playable: false,
+      qualityUnavailable: true,
+      reason: restriction.category,
+      message: restriction.message,
+      restriction,
+      requestedQuality,
+    };
+  }
 
   let trialFallback = null; // 兜底: 即使是试听也要能播
   let lastData = null;
   let lastError = null;
   const probeFailures = [];
   const probeCache = new Map();
+  const cachedAvailability = getCachedNeteaseSongQualityAvailability(id, loginInfo);
 
   for (const q of qualities) {
     if (resolveDeadline - Date.now() < 500) break;
+    let legacyFallback = false;
     try {
+      const cachedMedia = cachedAvailability && cachedAvailability.media && cachedAvailability.media[q.level];
+      if (cachedMedia && cachedMedia.url && Date.now() - Number(cachedMedia.at || 0) <= 30000) {
+        const cachedProbe = await probePlaybackAudioUrl(
+          cachedMedia.url,
+          Math.min(2500, Math.max(600, resolveDeadline - Date.now()))
+        );
+        if (cachedProbe && cachedProbe.ok && cachedProbe.magic) {
+          console.log('[SongUrl]', q.level, '-> OK (cached availability probe)');
+          return {
+            provider: 'netease',
+            source: 'netease',
+            url: cachedMedia.url,
+            trial: false,
+            playable: true,
+            level: q.level,
+            quality: q.label,
+            br: cachedMedia.br || undefined,
+            requestedQuality,
+            qualityMismatch: false,
+            legacyFallback: false,
+            availabilityCacheHit: true,
+            probeStatus: cachedProbe.status,
+            probeBytes: cachedProbe.bytes,
+            probeMagic: cachedProbe.magic,
+          };
+        }
+      }
       // 优先用 v1 接口 (支持更高音质 level 字段)
       let result;
-      if (q.level === 'sky') {
+      if (q.level === 'sky' || q.level === 'jymaster') {
         result = await promiseWithTimeout(
-          song_url_v1({ id, level: q.level, cookie: userCookie }),
+          song_url_v1({ id, level: q.level, crypto: 'weapi', cookie: userCookie }),
           Math.min(2600, Math.max(500, resolveDeadline - Date.now())),
           'NETEASE_DIRECT_URL_TIMEOUT'
         );
       } else {
         try {
           result = await promiseWithTimeout(
-            song_url_v1({ id, level: q.level, cookie: userCookie }),
+            song_url_v1({ id, level: q.level, crypto: 'weapi', cookie: userCookie }),
             Math.min(2600, Math.max(500, resolveDeadline - Date.now())),
             'NETEASE_DIRECT_URL_TIMEOUT'
           );
         } catch (e) {
           lastError = e;
           if (resolveDeadline - Date.now() < 500) throw e;
+          legacyFallback = true;
           result = await promiseWithTimeout(
             song_url({ id, br: q.br, cookie: userCookie }),
             Math.min(2200, Math.max(500, resolveDeadline - Date.now())),
@@ -4127,6 +4294,8 @@ async function resolveNeteaseDirectSongUrl(id, loginInfo, qualityPreference) {
           quality: resolvedLabel,
           br: d.br,
           requestedQuality,
+          qualityMismatch: resolvedLevel !== q.level,
+          legacyFallback,
           probeStatus: probe.status,
           probeBytes: probe.bytes,
           probeMagic: probe.magic,
@@ -4256,6 +4425,7 @@ async function handleSongUrl(id, loginInfo, qualityPreference, matchHints) {
     };
   }
   if (direct && direct.url && !direct.trial) return direct;
+  if (direct && direct.qualityUnavailable) return { ...direct, sourceMatchAttempted: false };
   const sourceMatchAttempted = !!(String(hints.name || hints.title || '').trim() && String(hints.artist || '').trim());
   const matched = await resolveNeteaseSameTrackPlayback(id, loginInfo, qualityPreference, hints, requestDeadline);
   if (!matched) return { ...direct, sourceMatchAttempted };
@@ -6078,6 +6248,50 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       console.error('[PlaylistSubscribe]', err);
       sendJSON(res, { provider: 'netease', success: false, error: err.message }, 500);
+    }
+    return;
+  }
+
+  if (pn === '/api/song/qualities') {
+    try {
+      const sid = String(url.searchParams.get('id') || '').trim();
+      if (!sid) {
+        sendJSON(res, { provider: 'netease', ok: false, error: 'Missing song id', levels: [], unknown: [] }, 400);
+        return;
+      }
+      const loginInfo = await getPlaybackLoginInfo();
+      const entry = await fetchNeteaseSongQualityAvailability(sid, loginInfo);
+      if (!entry) {
+        const allLevels = NETEASE_QUALITY_CANDIDATES.map(item => item.level);
+        sendJSON(res, {
+          provider: 'netease',
+          id: sid,
+          ok: false,
+          error: 'QUALITY_AVAILABILITY_UNAVAILABLE',
+          levels: [],
+          unknown: allLevels,
+          complete: false,
+        });
+        return;
+      }
+      sendJSON(res, {
+        provider: 'netease',
+        id: sid,
+        ok: true,
+        levels: entry.levels,
+        unknown: entry.unknown,
+        complete: entry.complete,
+        checkedAt: entry.checkedAt,
+      });
+    } catch (err) {
+      console.error('[SongQualities]', err);
+      sendJSON(res, {
+        provider: 'netease',
+        ok: false,
+        error: err.message,
+        levels: [],
+        unknown: NETEASE_QUALITY_CANDIDATES.map(item => item.level),
+      }, 500);
     }
     return;
   }

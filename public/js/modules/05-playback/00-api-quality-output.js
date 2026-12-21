@@ -146,6 +146,101 @@ function playbackQualityTrackKey(song, provider) {
   if (!id) id = [song.name || song.title || '', song.artist || '', song.album || ''].join('|');
   return provider + ':' + String(id || '').trim() + ':' + String(media || '').trim();
 }
+function playbackQualityAccountKey(provider) {
+  provider = normalizePlaybackProvider(provider);
+  if (provider !== 'netease') return '';
+  var status = loginStatus || {};
+  var vipLevel = status.vipLevel || (status.isSvip ? 'svip' : (status.isVip ? 'vip' : 'none'));
+  return (status.loggedIn ? 'in' : 'out') + ':' + vipLevel;
+}
+function playbackQualityAvailabilityKey(song, provider) {
+  provider = normalizePlaybackProvider(provider || songProviderKey(song));
+  if (provider !== 'netease' || !song) return '';
+  return playbackQualityTrackKey(song, provider) + '|' + playbackQualityAccountKey(provider);
+}
+function playbackQualityAvailabilityForSong(song, provider) {
+  provider = normalizePlaybackProvider(provider || songProviderKey(song));
+  if (provider !== 'netease' || !song || song.type === 'podcast' || song.source === 'podcast') return null;
+  var key = playbackQualityAvailabilityKey(song, provider);
+  return key && playbackQualityAvailability ? playbackQualityAvailability[key] || null : null;
+}
+function playbackQualityNormalizeLevelList(list, provider) {
+  provider = normalizePlaybackProvider(provider || 'netease');
+  var allowed = playbackQualityOptions(provider).map(function (item) { return item.key; });
+  var out = [];
+  (Array.isArray(list) ? list : []).forEach(function (level) {
+    var key = String(level || '').trim().toLowerCase();
+    if (allowed.indexOf(key) >= 0 && out.indexOf(key) < 0) out.push(key);
+  });
+  return out;
+}
+function playbackQualityUnavailableForSong(song, provider, quality) {
+  provider = normalizePlaybackProvider(provider || songProviderKey(song));
+  if (provider !== 'netease') return false;
+  var entry = playbackQualityAvailabilityForSong(song, provider);
+  if (!entry || !Array.isArray(entry.levels)) return false;
+  var q = normalizePlaybackQualityForProvider(quality, provider);
+  var unknown = Array.isArray(entry.unknown) ? entry.unknown : [];
+  if (unknown.indexOf(q) >= 0) return false;
+  return entry.levels.indexOf(q) < 0;
+}
+function playbackQualityBestAvailableForSong(song, provider, requested) {
+  provider = normalizePlaybackProvider(provider || songProviderKey(song));
+  var q = normalizePlaybackQualityForProvider(requested || getProviderPlaybackQuality(provider), provider);
+  if (provider !== 'netease') return q;
+  var entry = playbackQualityAvailabilityForSong(song, provider);
+  if (!entry || !Array.isArray(entry.levels) || !entry.levels.length) return q;
+  if (entry.levels.indexOf(q) >= 0) return q;
+  var unknown = Array.isArray(entry.unknown) ? entry.unknown : [];
+  if (unknown.indexOf(q) >= 0) return q;
+  var canUseSvip = typeof hasProviderSvip === 'function' && hasProviderSvip('netease', loginStatus);
+  var options = playbackQualityOptions(provider);
+  for (var i = 0; i < options.length; i++) {
+    var key = normalizePlaybackQualityForProvider(options[i].key, provider);
+    if (entry.levels.indexOf(key) < 0) continue;
+    if (!canUseSvip && isNeteaseSvipQuality(key, provider)) continue;
+    return key;
+  }
+  return q;
+}
+function fetchPlaybackQualityAvailability(song, provider) {
+  provider = normalizePlaybackProvider(provider || songProviderKey(song));
+  if (provider !== 'netease' || !song || !song.id || song.type === 'podcast' || song.source === 'podcast') return Promise.resolve(null);
+  if (!playbackQualityAvailability) playbackQualityAvailability = {};
+  if (!playbackQualityAvailabilityInflight) playbackQualityAvailabilityInflight = {};
+  if (!playbackQualityAvailabilityRetryAt) playbackQualityAvailabilityRetryAt = {};
+  var key = playbackQualityAvailabilityKey(song, provider);
+  if (!key) return Promise.resolve(null);
+  if (playbackQualityAvailability[key]) return Promise.resolve(playbackQualityAvailability[key]);
+  var retryAt = Number(playbackQualityAvailabilityRetryAt[key] || 0);
+  if (retryAt && Date.now() < retryAt) return Promise.resolve(null);
+  if (playbackQualityAvailabilityInflight[key]) return playbackQualityAvailabilityInflight[key];
+  var pending = apiJson('/api/song/qualities?id=' + encodeURIComponent(song.id), { timeoutMs: 3600 }).then(function (data) {
+    if (!data || data.ok === false || !Array.isArray(data.levels)) {
+      playbackQualityAvailabilityRetryAt[key] = Date.now() + 30000;
+      return null;
+    }
+    var entry = {
+      levels: playbackQualityNormalizeLevelList(data.levels, provider),
+      unknown: playbackQualityNormalizeLevelList(data.unknown, provider),
+      complete: !!data.complete,
+      checkedAt: Number(data.checkedAt) || Date.now()
+    };
+    playbackQualityAvailability[key] = entry;
+    delete playbackQualityAvailabilityRetryAt[key];
+    return entry;
+  }, function (err) {
+    console.warn('[QualityAvailability]', err && (err.message || err));
+    playbackQualityAvailabilityRetryAt[key] = Date.now() + 30000;
+    return null;
+  }).then(function (entry) {
+    delete playbackQualityAvailabilityInflight[key];
+    if (entry) updatePlaybackQualityUi();
+    return entry;
+  });
+  playbackQualityAvailabilityInflight[key] = pending;
+  return pending;
+}
 function playbackQualityRuntimeCapForSong(song, provider) {
   if (!song) return null;
   var key = playbackQualityTrackKey(song, provider);
@@ -163,6 +258,7 @@ function playbackQualityAboveCap(value, provider, capValue) {
 function effectivePlaybackQualityForSong(song, provider, requested) {
   provider = normalizePlaybackProvider(provider || songProviderKey(song));
   var q = normalizePlaybackQualityForProvider(requested || getProviderPlaybackQuality(provider), provider);
+  if (provider === 'netease') return playbackQualityBestAvailableForSong(song, provider, q);
   var cap = playbackQualityCapValue(song, provider);
   return playbackQualityAboveCap(q, provider, cap) ? cap : q;
 }
@@ -239,7 +335,9 @@ function updatePlaybackQualityUi() {
   var provider = currentPlaybackQualityProvider();
   var currentSong = Array.isArray(playQueue) && currentIdx >= 0 && currentIdx < playQueue.length ? playQueue[currentIdx] : null;
   var currentQuality = getProviderPlaybackQuality(provider);
-  var runtimeCapQuality = playbackQualityCapValue(currentSong, provider);
+  var availability = playbackQualityAvailabilityForSong(currentSong, provider);
+  if (provider === 'netease' && currentSong && !availability) fetchPlaybackQualityAvailability(currentSong, provider);
+  var runtimeCapQuality = provider === 'netease' ? '' : playbackQualityCapValue(currentSong, provider);
   var effectiveQuality = effectivePlaybackQualityForSong(currentSong, provider, currentQuality);
   playbackQuality = currentQuality;
   var label = document.getElementById('quality-btn-label');
@@ -252,44 +350,56 @@ function updatePlaybackQualityUi() {
   if (btn) btn.title = qualityProviderTitle + playbackQualityLabel(displayQuality, provider) +
     (provider === 'netease' && isNeteaseSvipQuality(currentQuality, 'netease') && !canUseSvip ? ' · ' + playbackQualityLabel(currentQuality, provider) + '需网易云 SVIP' : '');
   if (btn && runtimeCapQuality) btn.title += ' | 当前歌曲最高: ' + playbackQualityLabel(runtimeCapQuality, provider);
+  if (btn && provider === 'netease' && availability && effectiveQuality !== currentQuality) {
+    btn.title += ' | 当前歌曲可用: ' + playbackQualityLabel(effectiveQuality, provider);
+  }
   if (list) {
     list.innerHTML = playbackQualityOptions(provider).map(function (item) {
-      var capLocked = playbackQualityAboveCap(item.key, provider, runtimeCapQuality);
-      var locked = !!(item.svip && !canUseSvip) || capLocked;
-      return '<button class="quality-option' + (item.svip ? ' svip-only' : '') + (capLocked ? ' cap-locked' : '') + (locked ? ' locked' : '') + '" data-quality="' + item.key + '" data-svip="' + (item.svip ? '1' : '0') + '" ' + (locked ? 'disabled ' : '') + 'onclick="setPlaybackQuality(\'' + item.key + '\')"><span>' + escHtml(item.title) + '</span><small>' + escHtml(capLocked ? ('当前最高 ' + playbackQualityLabel(runtimeCapQuality, provider)) : item.sub) + '</small></button>';
+      var svipLocked = !!(item.svip && !canUseSvip);
+      var songUnsupported = playbackQualityUnavailableForSong(currentSong, provider, item.key) && !svipLocked;
+      var capLocked = provider !== 'netease' && playbackQualityAboveCap(item.key, provider, runtimeCapQuality);
+      var locked = svipLocked || capLocked || songUnsupported;
+      var subText = songUnsupported ? '当前歌曲不支持' : (capLocked ? ('当前最高 ' + playbackQualityLabel(runtimeCapQuality, provider)) : item.sub);
+      return '<button class="quality-option' + (item.svip ? ' svip-only' : '') + (songUnsupported ? ' song-unsupported' : '') + (capLocked ? ' cap-locked' : '') + (locked ? ' locked' : '') + '" data-quality="' + item.key + '" data-svip="' + (item.svip ? '1' : '0') + '" data-unsupported="' + (songUnsupported ? '1' : '0') + '" ' + (locked ? 'disabled ' : '') + 'onclick="setPlaybackQuality(\'' + item.key + '\')"><span>' + escHtml(item.title) + '</span><small>' + escHtml(subText) + '</small></button>';
     }).join('');
   }
   document.querySelectorAll('.quality-option').forEach(function (option) {
     var q = normalizePlaybackQualityForProvider(option.dataset.quality, provider);
-    var capLocked = playbackQualityAboveCap(q, provider, runtimeCapQuality);
-    var locked = (option.dataset.svip === '1' && !canUseSvip) || capLocked;
+    var svipLocked = option.dataset.svip === '1' && !canUseSvip;
+    var songUnsupported = (option.dataset.unsupported === '1' || playbackQualityUnavailableForSong(currentSong, provider, q)) && !svipLocked;
+    var capLocked = provider !== 'netease' && playbackQualityAboveCap(q, provider, runtimeCapQuality);
+    var locked = songUnsupported || capLocked || svipLocked;
     option.classList.toggle('active', q === displayQuality);
+    option.classList.toggle('song-unsupported', songUnsupported);
     option.classList.toggle('locked', locked);
     option.classList.toggle('cap-locked', capLocked);
     option.disabled = locked;
-    if (capLocked) option.title = '当前歌曲最高: ' + playbackQualityLabel(runtimeCapQuality, provider);
-    option.title = locked ? '需要网易云 SVIP 账号' : playbackQualityLabel(q, provider);
+    var title = playbackQualityLabel(q, provider);
+    if (songUnsupported) title = '当前歌曲不支持该音质';
+    else if (capLocked) title = '当前歌曲最高: ' + playbackQualityLabel(runtimeCapQuality, provider);
+    else if (svipLocked) title = '需要网易云 SVIP 账号';
+    option.title = title;
   });
-  if (runtimeCapQuality) {
-    document.querySelectorAll('.quality-option.cap-locked').forEach(function (option) {
-      option.title = '当前歌曲最高: ' + playbackQualityLabel(runtimeCapQuality, provider);
-    });
-  }
 }
 function setPlaybackQuality(value) {
   var provider = currentPlaybackQualityProvider();
   var currentSong = Array.isArray(playQueue) && currentIdx >= 0 && currentIdx < playQueue.length ? playQueue[currentIdx] : null;
   var next = normalizePlaybackQualityForProvider(value, provider);
-  var cap = playbackQualityCapValue(currentSong, provider);
-  if (playbackQualityAboveCap(next, provider, cap)) {
-    showSourceFallbackNotice('音质已锁定上限', '当前歌曲最高可播 ' + playbackQualityLabel(cap, provider) + '，更高档位已禁用。');
-    updatePlaybackQualityUi();
-    return;
-  }
   if (provider === 'netease' && isNeteaseSvipQuality(next, 'netease') && !hasProviderSvip('netease', loginStatus)) {
     var nextQualityLabel = playbackQualityLabel(next, 'netease');
     showToast(hasPlatformLogin('netease') ? nextQualityLabel + '需要网易云 SVIP' : '登录网易云 SVIP 后可用' + nextQualityLabel);
     if (!hasPlatformLogin('netease')) openProviderLogin('netease');
+    return;
+  }
+  if (playbackQualityUnavailableForSong(currentSong, provider, next)) {
+    showSourceFallbackNotice('当前歌曲不支持该音质', playbackQualityLabel(next, provider) + ' 在当前歌曲中不可用，未切换播放音质。');
+    updatePlaybackQualityUi();
+    return;
+  }
+  var cap = provider === 'netease' ? '' : playbackQualityCapValue(currentSong, provider);
+  if (provider !== 'netease' && playbackQualityAboveCap(next, provider, cap)) {
+    showSourceFallbackNotice('音质已锁定上限', '当前歌曲最高可播 ' + playbackQualityLabel(cap, provider) + '，更高档位已禁用。');
+    updatePlaybackQualityUi();
     return;
   }
   setProviderPlaybackQuality(provider, next);
@@ -331,6 +441,10 @@ function toggleQualityPanel(e) {
   if (wrap) {
     if (typeof soundFxClosePanel === 'function') soundFxClosePanel();
     wrap.classList.toggle('open');
+    if (wrap.classList.contains('open')) {
+      var currentSong = Array.isArray(playQueue) && currentIdx >= 0 && currentIdx < playQueue.length ? playQueue[currentIdx] : null;
+      if (currentSong && currentPlaybackQualityProvider() === 'netease') fetchPlaybackQualityAvailability(currentSong, 'netease');
+    }
   }
 }
 function bindQualityControl() {

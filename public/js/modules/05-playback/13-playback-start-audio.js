@@ -606,9 +606,13 @@ async function retryNeteaseSourceMatchPlayback(song, data, idx, token, opts, req
 async function resolveAlbumGaplessPlaybackData(song) {
   if (!song || song.type === 'local' || song.source === 'local' || song.localUrl) return null;
   var playbackProvider = normalizePlaybackProvider(songProviderKey(song));
+  if (playbackProvider === 'netease' && typeof fetchPlaybackQualityAvailability === 'function') {
+    await fetchPlaybackQualityAvailability(song, playbackProvider);
+  }
   var requestedQuality = normalizePlaybackQualityForProvider(getProviderPlaybackQuality(playbackProvider), playbackProvider);
   if (playbackProvider === 'netease' && isNeteaseSvipQuality(requestedQuality, 'netease') && !hasProviderSvip('netease', loginStatus)) requestedQuality = 'hires';
-  var runtimeQualityCap = playbackQualityCapValue(song, playbackProvider);
+  requestedQuality = effectivePlaybackQualityForSong(song, playbackProvider, requestedQuality);
+  var runtimeQualityCap = playbackProvider === 'netease' ? '' : playbackQualityCapValue(song, playbackProvider);
   if (playbackQualityAboveCap(requestedQuality, playbackProvider, runtimeQualityCap)) requestedQuality = runtimeQualityCap;
   var qualityParam = '&quality=' + encodeURIComponent(requestedQuality);
   if (playbackProvider === 'qq') {
@@ -1160,9 +1164,19 @@ async function playQueueAt(idx, opts) {
       var isKugouPlayback = playbackProvider === 'kugou';
       var isQishuiPlayback = playbackProvider === 'qishui';
       var isSpotifyPlayback = playbackProvider === 'spotify';
+      if (
+        playbackProvider === 'netease'
+        && !opts.preResolvedPlaybackData
+        && !albumGaplessHandoff
+        && typeof fetchPlaybackQualityAvailability === 'function'
+      ) {
+        await fetchPlaybackQualityAvailability(song, playbackProvider);
+        if (token !== trackSwitchToken) return;
+      }
       var requestedQuality = normalizePlaybackQualityForProvider(opts.qualityOverride || getProviderPlaybackQuality(playbackProvider), playbackProvider);
       if (playbackProvider === 'netease' && isNeteaseSvipQuality(requestedQuality, 'netease') && !hasProviderSvip('netease', loginStatus)) requestedQuality = 'hires';
-      var runtimeQualityCap = playbackQualityCapValue(song, playbackProvider);
+      requestedQuality = effectivePlaybackQualityForSong(song, playbackProvider, requestedQuality);
+      var runtimeQualityCap = playbackProvider === 'netease' ? '' : playbackQualityCapValue(song, playbackProvider);
       if (playbackQualityAboveCap(requestedQuality, playbackProvider, runtimeQualityCap)) {
         requestedQuality = runtimeQualityCap;
       }
@@ -1239,8 +1253,11 @@ async function playQueueAt(idx, opts) {
       }
       var resolvedQualityText = playbackResolvedQualityText(data, playbackProvider);
       var qualityDowngraded = !!(data && data.level && playbackQualityWasDowngraded(requestedQuality, data.level, playbackProvider));
-      if (qualityDowngraded) markPlaybackQualityRuntimeCap(song, playbackProvider, data.level, 'resolved-lower');
-      if (!opts.startupAutoplay && !isQQPlayback && qualityDowngraded) {
+      var qualityMismatch = !!(data && data.qualityMismatch);
+      if (playbackProvider !== 'netease' && qualityDowngraded && !(data && (data.legacyFallback || data.sourceMatch || data.trial))) {
+        markPlaybackQualityRuntimeCap(song, playbackProvider, data.level, 'resolved-lower');
+      }
+      if (!opts.startupAutoplay && !isQQPlayback && (qualityDowngraded || qualityMismatch)) {
         showSourceFallbackNotice((isKugouPlayback ? '酷狗' : (isQishuiPlayback ? '汽水' : '网易云')) + '音质自动降级', '请求 ' + playbackQualityLabel(requestedQuality, playbackProvider) + '，实际播放 ' + resolvedQualityText + '。');
       } else if (!opts.startupAutoplay && opts.qualitySwitch) {
         showSourceFallbackNotice('音质已切换', '实际播放: ' + resolvedQualityText + '。');

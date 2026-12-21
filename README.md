@@ -15,7 +15,7 @@ Based on the original Mineradio, with some fixes and tweaks. Since I mainly use 
 Some fixes and improvements over the original v2.2.0:
 
 - **Local sound effects**: added a small offline sound-effects module with 8 presets (Original, Smart, 8D Surround, 360° Surround, Bass, Rock, Vocal, Hi-res Vocal), intensity control, and simple per-track analysis. Everything runs locally; no audio is uploaded.
-- **Netease quality**: added the `sky` immersive surround (5.1) tier and cleaned up the SVIP checks and actual resolved quality-level display for `sky` and `jymaster`.
+- **Netease quality**: added the `sky` immersive surround (5.1) tier, grayed out quality tiers unsupported by the current song instead of substituting another tier, and made the SVIP checks and actual resolved quality-level display consistent for `sky` and `jymaster`.
 - **Wallpaper Engine**: fixed slow following during drag/resize, flashes when switching scenes, the helper window showing up in the taskbar / Alt+Tab, and a few rounding/cropping glitches. If a scene fails to start, it now falls back to the project preview.
 - **Installer**: defaults to `%LOCALAPPDATA%\Programs\Mineradio` instead of forcing D–Z drives or blocking C; enabled PerMonitorV2, switched to Microsoft YaHei UI, and made text and the finish-page sidebar sharper at high DPI.
 - **Visual console**: clicking the round button now pins/unpins the panel; hovering over the button no longer immediately reopens it.
